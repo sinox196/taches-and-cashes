@@ -81,7 +81,7 @@ const GUIDE_CHAPTERS: {
     video: ACCOUNT_DEMO_VIDEO,
     title: 'Créer un compte & se connecter',
     group: 'demarrer',
-    summary: "Choisissez une offre (Freelancer, gratuite, ou Complet) depuis la page Tarifs, avec ou sans code de parrainage, puis validez le formulaire. L'essai est gratuit et sans carte bancaire — Freelancer, elle, est active immédiatement. La connexion se fait ensuite avec votre identifiant et votre mot de passe.",
+    summary: "Depuis la page Tarifs, cliquez sur « Commencez gratuitement », avec ou sans code de parrainage, puis validez le formulaire. Votre compte est actif immédiatement sur l'Offre Découverte, gratuite jusqu'à 5 clients actifs, sans carte bancaire. La connexion se fait ensuite avec votre identifiant et votre mot de passe.",
     icon: <Users className="w-[18px] h-[18px]" />,
   },
   {
@@ -187,7 +187,7 @@ const FAQ_ITEMS: { id: string; q: string; a: string }[] = [
   {
     id: 'faq-compte',
     q: 'Comment créer un compte sur Tâches & Cash ?',
-    a: "Depuis la page d'accueil, cliquez sur « Commencez gratuitement », choisissez une offre sur la page Tarifs (Freelancer, gratuite, ou Complet), précisez le nombre d'utilisateurs si besoin, puis validez le formulaire. Votre compte démarre en essai gratuit, sans carte bancaire — Freelancer est active immédiatement.",
+    a: "Depuis la page d'accueil, cliquez sur « Commencez gratuitement », indiquez sur la page Tarifs la taille de votre portefeuille si vous le souhaitez, puis validez le formulaire. Votre compte est actif immédiatement sur l'Offre Découverte (gratuite jusqu'à 5 clients actifs), sans carte bancaire.",
   },
   {
     id: 'faq-chrono',
@@ -217,17 +217,17 @@ const FAQ_ITEMS: { id: string; q: string; a: string }[] = [
   {
     id: 'faq-prix',
     q: 'Combien coûte Tâches & Cash ?',
-    a: "Freelancer est gratuite pour un utilisateur seul, jusqu'à 10 clients, avec des factures illimitées. Complet ouvre tout le cabinet à plusieurs comptes, à partir de 15 DT/mois par utilisateur avec l'offre de lancement. Le détail est sur la page Tarifs.",
+    a: "Le tarif suit votre portefeuille de clients actifs : gratuit de 1 à 5 clients (Offre Découverte), puis 15 DT/mois par tranche de 10 clients — 15 DT de 6 à 10 clients, 30 DT de 11 à 20, jusqu'à 300 DT de 191 à 200. Utilisateurs internes illimités et tous les modules inclus. En paiement annuel, 2 mois sont offerts. Au-delà de 200 clients, une offre sur mesure. Le détail est sur la page Tarifs.",
   },
   {
     id: 'faq-parrainage',
     q: 'Comment fonctionne le programme de parrainage ?',
-    a: "Chaque collaborateur d'un abonnement actif a son propre code à partager. Quand un filleul souscrit, il obtient 10 % de remise sur son premier abonnement, et vous recevez un mois offert sur le vôtre.",
+    a: "Chaque collaborateur disposant d'un compte actif a son propre code, depuis l'écran « Parrainage ». Quand un confrère souscrit un abonnement payant avec votre code, il obtient 10 % de remise sur son premier règlement, et vous gagnez un crédit d'un mois d'abonnement. L'inscription gratuite sur l'Offre Découverte ne déclenche pas de récompense.",
   },
   {
     id: 'faq-offre',
     q: "Puis-je changer d'offre en cours d'utilisation ?",
-    a: "Oui — contactez notre équipe pour ajuster votre offre ou votre nombre d'utilisateurs. L'accès et le tarif sont mis à jour sans interruption de service.",
+    a: "Oui — votre portefeuille peut évoluer à tout moment. Si vous dépassez votre palier, un e-mail d'information est envoyé à l'administrateur du cabinet pour ajuster l'abonnement, sans jamais bloquer votre travail. Seuls les clients au statut « Actif » comptent : un dossier archivé en « Inactif » sort du calcul.",
   },
   {
     id: 'faq-sauvegarde',

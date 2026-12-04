@@ -5,7 +5,7 @@ import { friendlyError } from '../utils/errors';
 import { PlatformUsersModal } from '../components/platform/PlatformUsersModal';
 import { CompanyEditModal } from '../components/platform/CompanyEditModal';
 import { usePeriodPage, PeriodFilter, PaginationBar } from '../components/PeriodPager';
-import { SELLABLE_PLANS, planMeta, planLabel, formatDT, discountedPriceDT, planPriceForSeats } from '../constants/plans';
+import { SELLABLE_PLANS, planMeta, planLabel, formatDT, discountedPriceDT, planPriceForSeats, clientTierFor, periodPriceDT, FREE_CLIENT_LIMIT, type BillingCycle } from '../constants/plans';
 
 interface Company {
   id: string;
@@ -19,6 +19,16 @@ interface Company {
   createdAt: string;
   /** Nombre de fiches clients de l'entreprise — dit si le compte a réellement commencé à s'en servir, pas seulement s'il existe. */
   clientsCount?: number;
+  /** Fiches au statut « Actif » — la base du palier de la formule évolutive. */
+  activeClientsCount?: number;
+  /** Formule évolutive : plafond du palier payé (5 tant que rien n'est payé). */
+  subscribedClientTierMax?: number | null;
+  /** Taille de portefeuille annoncée à l'inscription — informative. */
+  expectedClients?: number | null;
+  billingCycle?: BillingCycle;
+  pendingBillingCycle?: BillingCycle | null;
+  /** Montant mensuel négocié au-delà de 200 clients. */
+  customMonthlyDT?: number;
   trialEndsAt: string | null;
   /** Mois offerts gagnés par parrainage et pas encore appliqués à une échéance. */
   referralCreditMonths?: number;
@@ -104,6 +114,10 @@ export const PlatformAdmin: React.FC = () => {
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [planPick, setPlanPick] = useState<Record<string, string>>({});
+  // Formule évolutive : cycle de facturation et, au-delà de 200 clients, le
+  // montant mensuel négocié — par ligne, envoyés avec RIB et Confirmer.
+  const [cyclePick, setCyclePick] = useState<Record<string, BillingCycle>>({});
+  const [customPick, setCustomPick] = useState<Record<string, string>>({});
 
   /** Recherche libre (nom, contact, e-mail, téléphone, secteur) et statut. */
   const [search, setSearch] = useState('');
@@ -209,6 +223,12 @@ export const PlatformAdmin: React.FC = () => {
   useEffect(() => { pager.setPage(1); }, [search, statusFilter, dueFilter]);
 
   const planFor = (c: Company) => planPick[c.id] || c.pendingPlan || c.plan || 'FREELANCE';
+  const cycleFor = (c: Company): BillingCycle => cyclePick[c.id] || c.pendingBillingCycle || c.billingCycle || 'MONTHLY';
+  const billingBody = (c: Company) => JSON.stringify({
+    plan: planFor(c),
+    billingCycle: cycleFor(c),
+    ...(customPick[c.id] ? { customMonthlyDT: Number(customPick[c.id]) } : {}),
+  });
 
   const sendRib = async (c: Company) => {
     setBusyId(c.id);
@@ -216,7 +236,7 @@ export const PlatformAdmin: React.FC = () => {
     try {
       const res = await fetch(`/api/platform/companies/${c.id}/send-rib`, {
         method: 'POST', headers: authHeaders,
-        body: JSON.stringify({ plan: planFor(c) }),
+        body: billingBody(c),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Envoi impossible.');
@@ -236,7 +256,7 @@ export const PlatformAdmin: React.FC = () => {
     try {
       const res = await fetch(`/api/platform/companies/${c.id}/confirm`, {
         method: 'POST', headers: authHeaders,
-        body: JSON.stringify({ plan: planFor(c) }),
+        body: billingBody(c),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Confirmation impossible.');
@@ -502,6 +522,9 @@ export const PlatformAdmin: React.FC = () => {
                       ) : (
                         <span className="text-[12.5px] font-semibold text-gray-700">
                           {c.clientsCount} client{c.clientsCount > 1 ? 's' : ''}
+                          {c.activeClientsCount !== undefined && c.activeClientsCount !== c.clientsCount && (
+                            <span className="block text-[11px] font-medium text-gray-400">{c.activeClientsCount} actif{c.activeClientsCount > 1 ? 's' : ''}</span>
+                          )}
                         </span>
                       )}
                     </td>
@@ -543,7 +566,10 @@ export const PlatformAdmin: React.FC = () => {
                         value={planFor(c)}
                         onChange={e => setPlanPick({ ...planPick, [c.id]: e.target.value })}
                         className="px-2 py-1.5 border border-gray-300 rounded-lg text-[12px] bg-white"
-                        disabled={c.status === 'ACTIVE'}
+                        // Une entreprise active sur une offre retirée peut être
+                        // basculée sur la formule évolutive (puis Confirmer) ;
+                        // sinon le choix reste figé une fois l'abonnement actif.
+                        disabled={c.status === 'ACTIVE' && !planMeta(c.plan)?.legacy}
                       >
                         {/* Une entreprise encore sur une offre retirée garde
                             son option, sinon le <select> afficherait la
@@ -555,7 +581,7 @@ export const PlatformAdmin: React.FC = () => {
                         )}
                         {SELLABLE_PLANS.map(p => (
                           <option key={p.id} value={p.id}>
-                            {p.label} — {formatDT(p.priceDT)}/mois
+                            {p.clientTiered ? `${p.label} — par paliers de clients` : `${p.label} — ${formatDT(p.priceDT)}/mois`}
                           </option>
                         ))}
                       </select>
@@ -563,6 +589,57 @@ export const PlatformAdmin: React.FC = () => {
                         const meta = planMeta(planFor(c));
                         if (!meta) return null;
                         const discount = pendingDiscount(c);
+                        if (meta.clientTiered) {
+                          const active = c.activeClientsCount ?? 0;
+                          const tier = clientTierFor(active);
+                          const cycle = cycleFor(c);
+                          const custom = Number(customPick[c.id] ?? c.customMonthlyDT);
+                          const monthly = tier.custom ? (custom > 0 ? custom : null) : tier.monthlyDT;
+                          const base = monthly === null ? null : periodPriceDT(monthly, cycle);
+                          const paidMax = c.subscribedClientTierMax ?? FREE_CLIENT_LIMIT;
+                          const sfx = cycle === 'ANNUAL' ? '/an' : '/mois';
+                          return (
+                            <div className="text-[11px] text-gray-400 mt-1 space-y-1">
+                              <div>
+                                {active} client{active > 1 ? 's' : ''} actif{active > 1 ? 's' : ''} — {tier.label}
+                                {c.expectedClients ? <span> · annoncé : {c.expectedClients}</span> : null}
+                              </div>
+                              {active > paidMax && (
+                                <div className="text-amber-700 font-semibold">Palier dépassé (payé jusqu'à {paidMax}) — à ajuster</div>
+                              )}
+                              <select
+                                value={cycle}
+                                onChange={e => setCyclePick({ ...cyclePick, [c.id]: e.target.value as BillingCycle })}
+                                className="px-1.5 py-1 border border-gray-300 rounded-md text-[11px] bg-white text-gray-700"
+                              >
+                                <option value="MONTHLY">Mensuel</option>
+                                <option value="ANNUAL">Annuel (2 mois offerts)</option>
+                              </select>
+                              {tier.custom && (
+                                <input
+                                  type="number" min={1} placeholder="Montant mensuel (DT)"
+                                  value={customPick[c.id] ?? (c.customMonthlyDT ? String(c.customMonthlyDT) : '')}
+                                  onChange={e => setCustomPick({ ...customPick, [c.id]: e.target.value })}
+                                  className="block w-36 px-1.5 py-1 border border-gray-300 rounded-md text-[11px] text-gray-700"
+                                />
+                              )}
+                              {base === null ? (
+                                <div className="text-amber-700">Sur mesure — saisir le montant mensuel</div>
+                              ) : base === 0 ? (
+                                <div>Découverte — gratuit</div>
+                              ) : discount > 0 ? (
+                                <div className="text-emerald-700 font-medium">
+                                  {formatDT(discountedPriceDT(base, discount))}{sfx} — remise parrainage −{discount} %
+                                </div>
+                              ) : (
+                                <div>{formatDT(base)}{sfx}</div>
+                              )}
+                              {c.status === 'ACTIVE' && c.subscriptionPriceDT !== undefined && (
+                                <div className="text-gray-500">Facturé {formatDT(c.subscriptionPriceDT)}{c.billingCycle === 'ANNUAL' ? '/an' : '/mois'}</div>
+                              )}
+                            </div>
+                          );
+                        }
                         // Le nombre de sièges à afficher est celui de la
                         // **fiche** (`c.seatLimit`/`c.portalSeatLimit`), pas
                         // celui du catalogue : pour une offre dynamique, c'est
@@ -616,7 +693,10 @@ export const PlatformAdmin: React.FC = () => {
                         >
                           <Trash2 className="w-3.5 h-3.5" /> Supprimer
                         </button>
-                        {c.status !== 'ACTIVE' && (
+                        {/* La formule évolutive démarre ACTIVE (Découverte gratuite) :
+                            RIB et Confirmer restent disponibles pour encaisser un
+                            changement de palier ou un renouvellement. */}
+                        {(c.status !== 'ACTIVE' || !!planMeta(planFor(c))?.clientTiered) && (
                           <>
                             <button
                               onClick={() => sendRib(c)}
@@ -636,7 +716,7 @@ export const PlatformAdmin: React.FC = () => {
                             </button>
                           </>
                         )}
-                        {c.status === 'ACTIVE' && <span className="text-[11.5px] text-gray-400">Actif</span>}
+                        {c.status === 'ACTIVE' && !planMeta(planFor(c))?.clientTiered && <span className="text-[11.5px] text-gray-400">Actif</span>}
                       </div>
                     </td>
                   </tr>

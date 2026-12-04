@@ -98,6 +98,14 @@ export interface PlanMeta {
   /** Offre retirée du catalogue : encore portée par des entreprises, plus vendue. */
   legacy?: boolean;
   /**
+   * Le prix ne dépend pas des sièges mais du **nombre de clients actifs**
+   * (paliers de 10, voir `clientTierFor()`), et les comptes internes sont
+   * illimités. C'est la grille « Tarifs et offres » (section 3) : quand ce
+   * drapeau est posé, `priceDT`/`seatLimit` ne servent à rien pour le
+   * calcul — `planMonthlyPriceDT()` passe par les paliers.
+   */
+  clientTiered?: boolean;
+  /**
    * Remise de lancement, en pourcentage, appliquée au tarif par utilisateur
    * (`priceDT`/`pricePerExtraUserDT` sont déjà le tarif **remisé** — celui
    * réellement facturé, celui que `planPriceForSeats()` rend, celui du mail
@@ -184,6 +192,82 @@ export const FACTURATION_FEATURES: string[] = [
   'Gestion de l\'équipe : rôles, permissions, comptes collaborateurs',
 ];
 
+/*
+ * ———— Grille par portefeuille de clients (section 3 « Tarifs et offres ») ————
+ *
+ * 1 à 5 clients actifs : gratuit, pour de bon (Offre Découverte).
+ * Au-delà : 15 DT/mois par tranche de 10 clients — 6 à 10 = 15 DT,
+ * 11 à 20 = 30 DT, … 191 à 200 = 300 DT. Au-delà de 200 : sur mesure.
+ * Paiement annuel : 2 mois offerts (10 mois facturés pour 12).
+ * Seuls les clients au statut « Actif » comptent (`isActiveClient`).
+ */
+export const FREE_CLIENT_LIMIT = 5;
+export const CLIENT_TIER_SIZE = 10;
+export const CLIENT_TIER_PRICE_DT = 15;
+/** Dernier palier de la grille ; au-delà, offre sur mesure. */
+export const MAX_TIERED_CLIENTS = 200;
+/** Mois facturés pour un an payé d'avance — 12 − 2 mois offerts. */
+export const ANNUAL_MONTHS_BILLED = 10;
+
+export type BillingCycle = 'MONTHLY' | 'ANNUAL';
+export const isBillingCycle = (v: any): v is BillingCycle => v === 'MONTHLY' || v === 'ANNUAL';
+
+export interface ClientTier {
+  /** Bornes du palier, incluses (`max` = `null` au-delà de la grille). */
+  min: number;
+  max: number | null;
+  /** `null` = sur mesure : aucun prix catalogue. */
+  monthlyDT: number | null;
+  annualDT: number | null;
+  free: boolean;
+  custom: boolean;
+  /** « Découverte (1 à 5 clients) », « 11 à 20 clients », « Plus de 200 clients ». */
+  label: string;
+}
+
+/** Un client compte s'il n'est pas « Inactif » — une fiche sans statut est active, comme à sa création. */
+export const isActiveClient = (c: { status?: string | null } | null | undefined): boolean =>
+  !!c && c.status !== 'Inactive';
+
+/**
+ * Le palier d'un portefeuille de `activeClients` clients actifs. **Unique
+ * implémentation** : la page Tarifs, la modale d'inscription, la console
+ * plateforme, le mail de RIB, la confirmation de paiement et l'alerte de
+ * dépassement l'appellent tous — un montant annoncé et un montant encaissé
+ * ne peuvent pas diverger.
+ */
+export const clientTierFor = (activeClients: number | null | undefined): ClientTier => {
+  const n = Math.max(0, Math.floor(Number(activeClients) || 0));
+  if (n <= FREE_CLIENT_LIMIT) {
+    return { min: 1, max: FREE_CLIENT_LIMIT, monthlyDT: 0, annualDT: 0, free: true, custom: false, label: `Découverte (1 à ${FREE_CLIENT_LIMIT} clients)` };
+  }
+  if (n > MAX_TIERED_CLIENTS) {
+    return { min: MAX_TIERED_CLIENTS + 1, max: null, monthlyDT: null, annualDT: null, free: false, custom: true, label: `Plus de ${MAX_TIERED_CLIENTS} clients` };
+  }
+  const k = Math.ceil(n / CLIENT_TIER_SIZE);
+  const min = k === 1 ? FREE_CLIENT_LIMIT + 1 : (k - 1) * CLIENT_TIER_SIZE + 1;
+  const max = k * CLIENT_TIER_SIZE;
+  const monthlyDT = k * CLIENT_TIER_PRICE_DT;
+  return { min, max, monthlyDT, annualDT: monthlyDT * ANNUAL_MONTHS_BILLED, free: false, custom: false, label: `${min} à ${max} clients` };
+};
+
+/** Toute la grille, palier par palier — pour le tableau de la page Tarifs. */
+export const CLIENT_TIERS: ClientTier[] = [
+  clientTierFor(FREE_CLIENT_LIMIT),
+  ...Array.from({ length: MAX_TIERED_CLIENTS / CLIENT_TIER_SIZE }, (_, i) => clientTierFor((i + 1) * CLIENT_TIER_SIZE)),
+];
+
+/** Le montant d'une période : un mois, ou un an à 10 mois. */
+export const periodPriceDT = (monthlyDT: number, cycle: BillingCycle): number =>
+  cycle === 'ANNUAL' ? monthlyDT * ANNUAL_MONTHS_BILLED : monthlyDT;
+
+/** Les fonctionnalités de la formule par paliers — toutes, comme `CORE_FEATURES`, plus ce que la grille promet. */
+export const TIERED_FEATURES: string[] = [
+  'Utilisateurs internes illimités : collaborateurs, superviseurs, stagiaires',
+  ...CORE_FEATURES,
+  'Portail client inclus',
+];
+
 export const PLANS: PlanMeta[] = [
   /**
    * Un seul siège, ADMIN, gratuit **pour de bon** — pas un essai qui expire :
@@ -204,15 +288,42 @@ export const PLANS: PlanMeta[] = [
    * payé hors app — voir `FREELANCER_UPGRADE_PRICE_DT`, aucun paiement en
    * ligne n'existe dans cette application).
    */
+  /**
+   * **L'unique offre vendue** depuis la grille « Tarifs et offres » : le prix
+   * suit le nombre de clients actifs (`clientTierFor()`), gratuit jusqu'à 5,
+   * puis 15 DT par tranche de 10. Utilisateurs internes et comptes portail
+   * illimités, toutes les vues ouvertes (`modules` absent). L'inscription la
+   * pose `ACTIVE` sans essai : la Découverte est gratuite pour de bon, et
+   * dépasser son palier n'est jamais bloquant — une alerte part
+   * (`notifyClientTierIfNeeded()` dans server.ts) et l'abonnement s'ajuste
+   * depuis la console plateforme.
+   *
+   * Freelancer et Complet sont passés `legacy` plutôt que supprimés : une
+   * entreprise déjà inscrite garde son offre, son prix et ses limites tant
+   * que la console ne la bascule pas sur celle-ci — aucun contrat en cours
+   * n'est re-tarifé en silence.
+   */
+  {
+    id: 'EVOLUTIF',
+    label: 'Formule évolutive',
+    tagline: 'Indexée sur votre portefeuille de clients actifs',
+    priceDT: 0,
+    seatLimit: 0,
+    portalSeatLimit: 0,
+    features: TIERED_FEATURES,
+    clientTiered: true,
+    highlighted: true,
+  },
   {
     id: 'FREELANCER',
-    label: 'Freelancer',
+    label: 'Freelancer (offre retirée)',
     tagline: 'Pour un indépendant, seul',
     priceDT: 0,
     seatLimit: 1,
     portalSeatLimit: 0,
     clientLimit: FREELANCER_CLIENT_LIMIT,
     features: FREELANCER_FEATURES,
+    legacy: true,
   },
   /**
    * Le cabinet au complet — `modules` absent, donc toutes les vues. C'est
@@ -246,7 +357,7 @@ export const PLANS: PlanMeta[] = [
    */
   {
     id: 'COMPLET',
-    label: 'Complet',
+    label: 'Complet (offre retirée)',
     tagline: 'Le cabinet au complet, tous les modules',
     priceDT: 15,
     pricePerExtraUserDT: 15,
@@ -255,6 +366,7 @@ export const PLANS: PlanMeta[] = [
     portalSeatLimit: 0,
     features: CORE_FEATURES,
     launchDiscountPercent: 40,
+    legacy: true,
   },
 
   // ---- Offres retirées du catalogue ----
@@ -343,7 +455,7 @@ export const isSellablePlan = (id: any): boolean =>
   SELLABLE_PLANS.some(p => p.id === id);
 
 /** L'offre par défaut quand rien n'est demandé (ou qu'une offre inconnue l'est). */
-export const DEFAULT_PLAN_ID = 'COMPLET';
+export const DEFAULT_PLAN_ID = 'EVOLUTIF';
 
 export const PLAN_SEAT_LIMITS: Record<string, number> =
   Object.fromEntries(PLANS.map(p => [p.id, p.seatLimit]));
@@ -395,6 +507,24 @@ export const planListPriceForSeats = (meta: PlanMeta | null, seats: number | nul
   const price = planPriceForSeats(meta, seats);
   return Math.round((price / (1 - meta.launchDiscountPercent / 100)) * 1000) / 1000;
 };
+
+/**
+ * Le prix mensuel d'une offre, quelle qu'elle soit : par paliers de clients
+ * actifs pour la formule évolutive, par sièges pour les offres retirées.
+ * `null` = sur mesure (au-delà de 200 clients) — jamais un chiffre inventé.
+ */
+export const planMonthlyPriceDT = (
+  meta: PlanMeta | null,
+  usage: { seats?: number | null; activeClients?: number | null },
+): number | null => {
+  if (!meta) return 0;
+  if (meta.clientTiered) return clientTierFor(usage.activeClients).monthlyDT;
+  return planPriceForSeats(meta, usage.seats);
+};
+
+/** Comptes back-office et portail illimités — la formule par paliers. */
+export const planHasUnlimitedSeats = (plan: string | null | undefined): boolean =>
+  !!planMeta(plan)?.clientTiered;
 
 /**
  * Le nombre de sièges à retenir pour une offre donnée, à partir d'une valeur

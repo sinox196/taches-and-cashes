@@ -27,8 +27,8 @@ const modules = [
 
 const questions = [
   { title: 'À qui s’adresse Tâches & Cash ?', answer: 'Aux cabinets comptables, consultants, avocats, architectes, ingénieurs-conseils et autres professionnels des services qui souhaitent réunir la gestion de leur équipe, de leur temps et de leur facturation.' },
-  { title: 'Puis-je essayer la plateforme gratuitement ?', answer: 'Oui. Choisissez votre offre sur la page Tarifs pour demander votre accès. L’essai est gratuit et ne nécessite aucune carte bancaire. Notre équipe vous accompagne dans le choix de votre offre définitive.' },
-  { title: 'Tous les modules sont-ils inclus dans mon offre ?', answer: 'Les modules accessibles dépendent de l’offre choisie. La page Tarifs détaille les fonctionnalités et le nombre d’utilisateurs de chaque formule, avec des offres adaptées aux indépendants et aux équipes.' },
+  { title: 'Puis-je essayer la plateforme gratuitement ?', answer: 'Oui. L’Offre Découverte est gratuite sans limite de durée tant que votre portefeuille ne dépasse pas 5 clients actifs — avec tous les modules et des documents illimités, sans carte bancaire. Au-delà, l’abonnement s’ajuste par paliers de 10 clients.' },
+  { title: 'Tous les modules sont-ils inclus dans mon offre ?', answer: 'Oui. Toutes les formules ouvrent l’intégralité de la plateforme (suivi des temps, facturation, paie, outils de travail, portail client), avec des utilisateurs internes illimités. Seul le nombre de clients actifs fait évoluer le tarif.' },
   { title: 'Comment être accompagné au démarrage ?', answer: 'Notre centre d’assistance propose des guides illustrés par module. Vous pouvez aussi contacter notre équipe par e-mail, téléphone ou WhatsApp pour échanger sur vos besoins.' },
 ];
 

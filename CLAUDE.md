@@ -420,8 +420,48 @@ ligne : une valeur corrigée sur la page de tarifs mais pas côté serveur
 produirait une page qui annonce un montant et un e-mail de RIB qui en
 demande un autre.
 
-**Deux offres vendues aujourd'hui** — Freelancer et Complet, chacune ouvrant
-toutes les vues (`modules` absent) :
+**Une seule offre vendue : la formule évolutive (`EVOLUTIF`), indexée sur le
+portefeuille de clients actifs** — la grille « Tarifs et offres » (section 3
+du document commercial). Freelancer et Complet sont passés `legacy` : une
+entreprise déjà inscrite garde son offre, son prix par siège et ses limites
+tant que la console plateforme ne la bascule pas (le `<select>` d'offre reste
+modifiable sur une entreprise active *portant une offre retirée*, pour ça) —
+aucun contrat en cours n'est re-tarifé en silence.
+
+- **La grille** : 1 à 5 clients actifs = **gratuit** (Offre Découverte, sans
+  limite de durée) ; au-delà, **15 DT/mois par tranche de 10 clients** (6–10 =
+  15 DT, 11–20 = 30 DT, … 191–200 = 300 DT) ; au-delà de 200 = **sur mesure**
+  (montant mensuel saisi dans la console, `customMonthlyDT`). Paiement
+  **annuel = 10 mois** (2 offerts). `clientTierFor(n)` dans plans.ts est
+  l'**unique** implémentation — page Tarifs ([PricingView.tsx](src/components/landing/PricingView.tsx)),
+  modale d'inscription, console, mail de RIB et confirmation (`billingQuote()`
+  dans server.ts, partagée par les deux routes) l'appellent tous.
+- **Seuls les clients « Actif » comptent** (`isActiveClient` : tout sauf
+  `status === 'Inactive'`, donc une fiche sans statut compte). Le prix facturé
+  se calcule sur les clients **en base au moment du RIB/de la confirmation**,
+  jamais sur l'estimation saisie à l'inscription (`expectedClients`, purement
+  informative).
+- **Utilisateurs internes et comptes portail illimités** :
+  `planHasUnlimitedSeats()` court-circuite `seatLimitError()` ; l'inscription
+  n'écrit donc pas de `seatLimit` (un `0` se lirait « zéro siège » dans
+  l'écran Équipe — `singleSeatPlan` le vérifie aussi).
+- **Inscription `ACTIVE`, sans essai** — la Découverte est gratuite pour de
+  bon, comme l'était Freelancer. RIB et Confirmer restent donc disponibles
+  dans la console sur une entreprise **active** de cette offre : c'est ainsi
+  qu'on encaisse un changement de palier ou un renouvellement.
+- **Jamais bloquant au-delà du palier** : `notifyClientTierIfNeeded()` (après
+  création, import, et modification d'un client — repasser un dossier en
+  « Actif » peut franchir un palier) envoie un e-mail à l'administrateur du
+  cabinet (`contactEmail`) et une copie à contact@. Une alerte par palier
+  (`clientTierAlertedMax`), remise à zéro par la confirmation, qui pose le
+  palier payé (`subscribedClientTierMax`, 5 à l'inscription).
+- **Parrainage** : inchangé dans sa mécanique (1 mois de crédit au parrain,
+  10 % au filleul, au premier paiement) ; une confirmation **à 0 DT**
+  (Découverte) ne consomme pas la remise et ne déclenche pas la récompense —
+  « l'inscription gratuite ne déclenche pas de commission ».
+
+*Historique — avant la grille par paliers,* deux offres étaient vendues —
+Freelancer et Complet, chacune ouvrant toutes les vues (`modules` absent) :
 
 - **Freelancer** — gratuit, un siège, ADMIN. Voir plus bas — et voir « Le
   plafond de Freelance » plus loin pour sa limite de 10 clients.

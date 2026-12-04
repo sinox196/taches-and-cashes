@@ -15,6 +15,8 @@ import {
   planAllowsPermission, documentQuotaFor, planAllowsModule, planModules, type PlanModule,
   planPriceForSeats, clampSeatsForPlan, planAllowsSeatOverage, clientLimitFor,
   FREELANCER_UPGRADE_PRICE_DT,
+  clientTierFor, isActiveClient, planHasUnlimitedSeats, planMonthlyPriceDT, isBillingCycle, periodPriceDT,
+  FREE_CLIENT_LIMIT, type BillingCycle,
 } from './src/constants/plans.js';
 import { ROLES, STAFF_ROLES, DASHBOARD_ROLES, HR_APPROVER_ROLES, CLIENT_ROLE } from './src/constants/roles.js';
 import { SECTEURS, RESOURCES_PERMISSIONS, companyHasResourcesModule, type Secteur } from './src/constants/secteurs.js';
@@ -703,6 +705,71 @@ const notifyClientLimitReached = async (company: any, count: number) => {
       <p><strong>Date :</strong> ${formatDateFR(new Date())}</p>
     `,
   }).catch(() => {});
+};
+
+/**
+ * Formule évolutive : le portefeuille de clients actifs vient de dépasser le
+ * palier payé (ou la Découverte gratuite, 5 clients). Rien n'est bloqué —
+ * c'est la règle de la grille : un e-mail d'information part à
+ * l'administrateur du cabinet (l'adresse de contact, qui est aussi son
+ * identifiant) et une copie à contact@ pour ajuster l'abonnement.
+ *
+ * Une seule alerte par palier franchi : `clientTierAlertedMax` retient le
+ * plafond du palier déjà signalé, donc créer dix clients de plus dans le même
+ * palier n'envoie pas dix e-mails. La confirmation de paiement remet ce
+ * compteur à zéro en posant le nouveau palier payé (`subscribedClientTierMax`).
+ *
+ * Ne lève jamais : une alerte perdue ne doit pas faire échouer la création
+ * d'un client déjà enregistrée.
+ */
+const notifyClientTierIfNeeded = async (db: any, companyId: string) => {
+  try {
+    const company = await db.getCompanyById(companyId);
+    if (!company || !planMeta(company.plan)?.clientTiered) return;
+    const active = (await db.getAllClients(companyId)).filter(isActiveClient).length;
+    const paidMax = Number.isFinite(Number(company.subscribedClientTierMax)) && company.subscribedClientTierMax !== null
+      ? Number(company.subscribedClientTierMax)
+      : FREE_CLIENT_LIMIT;
+    if (active <= paidMax) return;
+    const tier = clientTierFor(active);
+    // Le plafond qui identifie ce palier ; le palier « sur mesure » n'en a
+    // pas, on retient alors la première valeur au-delà de la grille.
+    const tierKey = tier.max ?? tier.min;
+    if (Number(company.clientTierAlertedMax) >= tierKey) return;
+    await db.updateCompany(company.id, { clientTierAlertedMax: tierKey, clientTierAlertedAt: new Date().toISOString() });
+
+    const priceLine = tier.custom
+      ? '<p>Votre portefeuille dépasse la grille standard : notre équipe vous contacte pour une proposition sur mesure.</p>'
+      : `<p><strong>Nouveau palier :</strong> ${escapeHtml(tier.label)} — ${escapeHtml(formatDT(tier.monthlyDT ?? 0))} / mois,
+           ou ${escapeHtml(formatDT(tier.annualDT ?? 0))} / an en paiement annuel (2 mois offerts).</p>`;
+    const html = `
+      <p>Bonjour ${escapeHtml(company.contactName || '')},</p>
+      <p>Votre cabinet <strong>${escapeHtml(company.name)}</strong> compte désormais <strong>${active} clients actifs</strong>,
+         au-delà de votre palier actuel (${paidMax} clients).</p>
+      ${priceLine}
+      <p>Votre travail n'est pas interrompu : nous vous contacterons pour ajuster votre abonnement.
+         Seuls les clients au statut « Actif » sont comptés — un dossier passé en « Inactif » sort du calcul.</p>
+      <p style="margin-top:24px;padding-top:16px;border-top:1px solid #E6E9EE;color:#8A93A0;font-size:12px;">
+        Tâches &amp; Cash — <a href="mailto:contact@taches-and-cash.com">contact@taches-and-cash.com</a>
+      </p>
+    `;
+    if (company.contactEmail) {
+      await sendMail({ to: company.contactEmail, subject: 'Votre portefeuille a changé de palier — Tâches & Cash', html }).catch(() => {});
+    }
+    await sendMail({
+      to: 'contact@taches-and-cash.com',
+      subject: `Changement de palier — ${company.name} (${active} clients actifs)`,
+      html: `
+        <p><strong>Entreprise :</strong> ${escapeHtml(company.name)}</p>
+        <p><strong>Contact :</strong> ${escapeHtml(company.contactName || '—')} — ${escapeHtml(company.contactEmail || '—')} — ${escapeHtml(company.phone || '—')}</p>
+        <p><strong>Clients actifs :</strong> ${active} (palier payé : ${paidMax})</p>
+        <p><strong>Palier atteint :</strong> ${escapeHtml(tier.label)}${tier.custom ? ' — sur mesure' : ` — ${escapeHtml(formatDT(tier.monthlyDT ?? 0))}/mois`}</p>
+        <p><strong>Date :</strong> ${formatDateFR(new Date())}</p>
+      `,
+    }).catch(() => {});
+  } catch (e) {
+    console.error('client tier alert failed', e);
+  }
 };
 
 /**
@@ -2114,6 +2181,9 @@ async function startServer() {
    */
   const seatLimitError = async (company: any, users: any[], role: string): Promise<string | null> => {
     if (!company) return null;
+    // Formule évolutive : utilisateurs internes et comptes portail illimités,
+    // quel que soit le palier — le prix suit les clients, pas les comptes.
+    if (planHasUnlimitedSeats(company.plan)) return null;
     const portal = role === CLIENT_ROLE;
     // La fiche entreprise d'abord (un cabinet peut négocier plus que son
     // offre), l'offre ensuite, et **rien du tout en dernier**. Ce dernier cas
@@ -4237,6 +4307,7 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
       });
 
       await notifyClientLimitReached(company, (await db.getAllClients(req.user.companyId)).length);
+      await notifyClientTierIfNeeded(db, req.user.companyId);
       const created = await enrichClientLedger(req.user.companyId, newClient);
       res.status(201).json((await userCan(req, 'VIEW_CLIENT_FINANCIALS')) ? created : stripLedger(created));
     } catch (error) {
@@ -4283,6 +4354,8 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
       if (!updated) {
         return res.status(404).json({ error: 'Client not found' });
       }
+      // Repasser un dossier « Inactif » en « Actif » peut faire franchir un palier.
+      await notifyClientTierIfNeeded(db, req.user.companyId);
 
       const saved = await enrichClientLedger(req.user.companyId, updated);
       res.json(seesLedger ? saved : stripLedger(saved));
@@ -4410,6 +4483,7 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
         else invalid.push({ row: idx, reason: 'Échec d’enregistrement' });
       });
       if (created > 0) await notifyClientLimitReached(company, (await db.getAllClients(req.user.companyId)).length);
+      if (created > 0) await notifyClientTierIfNeeded(db, req.user.companyId);
 
       res.status(201).json({
         created,
@@ -10533,6 +10607,13 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
       // offre à prix plat, `clampSeatsForPlan` ignore la valeur envoyée et
       // retombe sur le `seatLimit` fixe de l'offre.
       const requestedSeats = clampSeatsForPlan(planMetaForSignup, req.body?.seats);
+      // Formule évolutive : la taille de portefeuille annoncée sur la page
+      // Tarifs — purement informative (la console et le mail la montrent) ;
+      // le prix réel se calcule toujours sur les clients actifs en base.
+      const tieredSignup = !!planMetaForSignup?.clientTiered;
+      const expectedClientsRaw = Math.round(Number(req.body?.expectedClients));
+      const expectedClients = tieredSignup && Number.isFinite(expectedClientsRaw) && expectedClientsRaw > 0
+        ? Math.min(expectedClientsRaw, 100000) : null;
       const secteur: Secteur = SECTEURS.some(s => s.id === req.body?.secteur) ? req.body.secteur : 'CABINET';
 
       if (!companyName || !contactName || !contactEmail || !phone) {
@@ -10589,7 +10670,11 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
       // n'ait jamais prise dessus et que `documentQuotaFor()` rende `null`
       // (aucun plafond) comme pour n'importe quel abonnement payé — c'est
       // précisément ce que « gratuit, sans période d'essai » veut dire.
-      const isFreePlan = plan === 'FREELANCER';
+      // Même règle pour la formule évolutive : la Découverte (1 à 5 clients)
+      // est gratuite sans limite de durée, donc pas d'essai qui expire — le
+      // passage à un palier payant se règle depuis la console, sans jamais
+      // couper l'accès.
+      const isFreePlan = plan === 'FREELANCER' || tieredSignup;
       const trialEndsAt = isFreePlan ? null : new Date(Date.now() + TRIAL_DAYS * 24 * 60 * 60 * 1000).toISOString();
       const company = await db.createCompany({
         id: genId('company'),
@@ -10599,8 +10684,12 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
         // `requestedSeats` est déjà le bon nombre pour une offre à prix plat
         // (clampSeatsForPlan l'y ramène) comme pour une offre dynamique (le
         // nombre demandé) — un seul champ, pas une branche par type d'offre.
-        seatLimit: requestedSeats,
-        portalSeatLimit: PLAN_PORTAL_SEAT_LIMITS[plan] || 0,
+        // Formule évolutive : pas de quota de comptes du tout (illimités,
+        // voir `planHasUnlimitedSeats`) — un `seatLimit` écrit ici se lirait
+        // comme une limite dans l'écran Équipe.
+        ...(tieredSignup
+          ? { expectedClients, subscribedClientTierMax: FREE_CLIENT_LIMIT }
+          : { seatLimit: requestedSeats, portalSeatLimit: PLAN_PORTAL_SEAT_LIMITS[plan] || 0 }),
         secteur,
         createdAt: new Date().toISOString(),
         trialEndsAt,
@@ -10657,15 +10746,22 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
       // creation; the platform admin panel remains the source of truth.
       sendMail({
         to: 'contact@taches-and-cash.com',
-        subject: isFreePlan ? `Nouvelle inscription Freelancer (gratuit) — ${companyName}` : `Nouvel essai gratuit — ${companyName}`,
+        subject: tieredSignup
+          ? `Nouvelle inscription — ${companyName} (Découverte gratuite)`
+          : isFreePlan ? `Nouvelle inscription Freelancer (gratuit) — ${companyName}` : `Nouvel essai gratuit — ${companyName}`,
         html: `
           <p><strong>Entreprise :</strong> ${escapeHtml(companyName)}</p>
           <p><strong>Contact :</strong> ${escapeHtml(contactName)}</p>
           <p><strong>Email :</strong> ${escapeHtml(contactEmail)}</p>
           <p><strong>Téléphone :</strong> ${escapeHtml(phone)}</p>
-          <p><strong>Offre visée :</strong> ${escapeHtml(plan)} (${requestedSeats} utilisateur${requestedSeats > 1 ? 's' : ''})</p>
+          ${tieredSignup ? (() => {
+            const tier = clientTierFor(expectedClients ?? 0);
+            return `<p><strong>Offre :</strong> ${escapeHtml(planLabel(plan))}</p>
+          <p><strong>Portefeuille annoncé :</strong> ${expectedClients ?? 'non précisé'} client(s) — ${escapeHtml(tier.label)}</p>
+          <p><strong>Prix visé :</strong> ${tier.custom ? 'sur mesure' : tier.free ? 'gratuit' : `${escapeHtml(formatDT(tier.monthlyDT ?? 0))}/mois`}</p>`;
+          })() : `<p><strong>Offre visée :</strong> ${escapeHtml(plan)} (${requestedSeats} utilisateur${requestedSeats > 1 ? 's' : ''})</p>
           <p><strong>Prix visé :</strong> ${escapeHtml(formatDT(planPriceForSeats(planMetaForSignup, requestedSeats)))}/mois</p>
-          <p><strong>Fin de la période d'essai :</strong> ${trialEndsAt ? trialEndsAt.slice(0, 10) : 'Aucune — offre Freelancer gratuite'}</p>
+          <p><strong>Fin de la période d'essai :</strong> ${trialEndsAt ? trialEndsAt.slice(0, 10) : 'Aucune — offre Freelancer gratuite'}</p>`}
         `,
       }).catch(() => {});
 
@@ -10812,7 +10908,7 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
       // qu'un cabinet fait en s'installant.
       const withClientsCount = await Promise.all(withReferrer.map(async (c: any) => {
         const clients = await db.getAllClients(c.id);
-        return { ...c, clientsCount: clients.length };
+        return { ...c, clientsCount: clients.length, activeClientsCount: clients.filter(isActiveClient).length };
       }));
       res.json(withClientsCount);
     } catch (error) {
@@ -11060,6 +11156,35 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
     }
   });
 
+  /**
+   * Ce qu'une entreprise doit régler pour une offre et un cycle donnés — le
+   * même calcul pour le mail de RIB et la confirmation de paiement, sinon le
+   * montant demandé et le montant encaissé pourraient diverger.
+   *
+   * Formule évolutive : le palier des clients **actifs en base** maintenant,
+   * pas le chiffre annoncé à l'inscription. Au-delà de 200 clients (sur
+   * mesure), le montant vient de la console (`customMonthlyDT`) — sans lui,
+   * `monthly` reste `null` et l'appelant refuse plutôt que d'inventer.
+   * Offres retirées : par sièges, comme avant, toujours au mois.
+   */
+  const billingQuote = async (company: any, plan: string, cycleIn: any, customMonthlyIn: any) => {
+    const meta = planMeta(plan);
+    const tiered = !!meta?.clientTiered;
+    const cycle: BillingCycle = tiered && isBillingCycle(cycleIn) ? cycleIn : 'MONTHLY';
+    const activeClients = tiered ? (await db.getAllClients(company.id)).filter(isActiveClient).length : null;
+    const tier = tiered ? clientTierFor(activeClients) : null;
+    const custom = Number(customMonthlyIn);
+    const monthly = tiered
+      ? (tier!.custom ? (Number.isFinite(custom) && custom > 0 ? Math.round(custom * 1000) / 1000 : null) : tier!.monthlyDT)
+      : planMonthlyPriceDT(meta, { seats: company.seatLimit });
+    const discount = pendingReferralDiscount(company);
+    const base = monthly === null ? null : periodPriceDT(monthly, cycle);
+    const net = base === null ? null : discountedPriceDT(base, discount);
+    return { meta, tiered, cycle, activeClients, tier, monthly, base, net, discount };
+  };
+
+  const cycleSuffix = (cycle: BillingCycle) => (cycle === 'ANNUAL' ? ' / an' : ' / mois');
+
   /** The "j'envoie un mail avec le RIB" step — after the sales call, before payment. */
   app.post('/api/platform/companies/:id/send-rib', authenticate, requirePlatformAdmin, async (req: any, res: any) => {
     try {
@@ -11075,15 +11200,25 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
       // qu'on lui demande de virer, donc c'est celui qui doit figurer dans le
       // mail. L'annoncer plein puis facturer moins (ou l'inverse) est la
       // seule façon sûre de rater un encaissement.
-      const meta = planMeta(plan);
-      const discount = pendingReferralDiscount(company);
-      const basePrice = meta ? planPriceForSeats(meta, company.seatLimit) : 0;
-      const net = meta ? discountedPriceDT(basePrice, discount) : 0;
+      const quote = await billingQuote(company, plan, req.body?.billingCycle, req.body?.customMonthlyDT);
+      const { meta, discount, cycle, tier } = quote;
+      if (quote.tiered && quote.net === null) {
+        return res.status(400).json({ error: 'Plus de 200 clients actifs : offre sur mesure — indiquez le montant mensuel convenu.' });
+      }
+      if (quote.tiered && quote.net === 0) {
+        return res.status(400).json({ error: `Offre Découverte (${quote.activeClients} client(s) actif(s)) : rien à régler.` });
+      }
+      const basePrice = quote.base ?? 0;
+      const net = quote.net ?? 0;
+      const sfx = cycleSuffix(cycle);
+      const tierHtml = quote.tiered && tier
+        ? `<p><strong>Palier :</strong> ${escapeHtml(tier.label)} (${quote.activeClients} clients actifs)${cycle === 'ANNUAL' ? ' — paiement annuel, 2 mois offerts' : ''}</p>`
+        : '';
       const priceHtml = meta
-        ? (discount > 0
-          ? `<p><strong>Montant à régler :</strong> ${escapeHtml(formatDT(net))} / mois
+        ? tierHtml + (discount > 0
+          ? `<p><strong>Montant à régler :</strong> ${escapeHtml(formatDT(net))}${sfx}
                <span style="color:#8A93A0;"> (au lieu de ${escapeHtml(formatDT(basePrice))} — remise parrainage de ${discount} % sur votre premier abonnement)</span></p>`
-          : `<p><strong>Montant à régler :</strong> ${escapeHtml(formatDT(basePrice))} / mois</p>`)
+          : `<p><strong>Montant à régler :</strong> ${escapeHtml(formatDT(basePrice))}${sfx}</p>`)
         : '';
 
       const { sent } = await sendMail({
@@ -11107,7 +11242,7 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
         `,
       });
 
-      await db.updateCompany(company.id, { ribSentAt: new Date().toISOString(), pendingPlan: plan });
+      await db.updateCompany(company.id, { ribSentAt: new Date().toISOString(), pendingPlan: plan, pendingBillingCycle: cycle });
       res.json({ emailSent: sent });
     } catch (error) {
       console.error(error);
@@ -11129,7 +11264,11 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
       const company = await db.getCompanyById(req.params.id);
       if (!company) return res.status(404).json({ error: 'Not found' });
       const plan = isSellablePlan(req.body?.plan) ? req.body.plan : company.plan;
-      const meta = planMeta(plan);
+      const quote = await billingQuote(company, plan, req.body?.billingCycle ?? company.pendingBillingCycle, req.body?.customMonthlyDT);
+      const meta = quote.meta;
+      if (quote.tiered && quote.net === null) {
+        return res.status(400).json({ error: 'Plus de 200 clients actifs : offre sur mesure — indiquez le montant mensuel convenu.' });
+      }
 
       // La remise de parrainage est consommée **ici**, au moment où le filleul
       // paie : c'est la première échéance qu'elle concerne, et le prix retenu
@@ -11138,8 +11277,12 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
       // Le prix se calcule pour le nombre de sièges **déjà sur la fiche** —
       // celui demandé à l'inscription (offre dynamique) ou négocié depuis la
       // console entre-temps — jamais pour le prix de base seul.
-      const discount = pendingReferralDiscount(company);
-      const price = meta ? discountedPriceDT(planPriceForSeats(meta, company.seatLimit), discount) : null;
+      // Formule évolutive à 0 DT (Découverte) : rien n'est payé, donc la
+      // remise n'est pas consommée et le parrain ne gagne rien — c'est la
+      // règle « l'inscription gratuite ne déclenche pas de commission ».
+      const paid = (quote.net ?? 0) > 0;
+      const discount = paid ? quote.discount : 0;
+      const price = meta ? (paid ? quote.net : 0) : null;
 
       const updated = await db.updateCompany(company.id, {
         status: 'ACTIVE',
@@ -11150,13 +11293,22 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
         // vient de servir à calculer `price` juste au-dessus — les deux
         // doivent rester le même chiffre. Seule une offre à prix plat encore
         // reprend son `seatLimit` fixe du catalogue.
-        ...(meta && !meta.pricePerExtraUserDT ? { seatLimit: PLAN_SEAT_LIMITS[plan] || company.seatLimit } : {}),
+        ...(meta && !meta.pricePerExtraUserDT && !meta.clientTiered ? { seatLimit: PLAN_SEAT_LIMITS[plan] || company.seatLimit } : {}),
         // Seule une offre encore vendue pose un quota de comptes portail.
         // L'écrire depuis une offre retirée (qui n'en donne aucun) fixerait un
         // zéro sur la fiche — donc « aucun compte portail » — là où
         // l'entreprise n'a jamais rien souscrit de tel. Même raison que
         // ci-dessus pour ne pas y toucher sur une offre dynamique.
-        ...(meta && !meta.legacy && !meta.pricePerExtraUserDT ? { portalSeatLimit: meta.portalSeatLimit } : {}),
+        ...(meta && !meta.legacy && !meta.pricePerExtraUserDT && !meta.clientTiered ? { portalSeatLimit: meta.portalSeatLimit } : {}),
+        // Le palier désormais payé : c'est au-delà de lui que la prochaine
+        // alerte de dépassement partira (`notifyClientTierIfNeeded`).
+        ...(quote.tiered ? {
+          subscribedClientTierMax: quote.tier!.max ?? quote.activeClients,
+          clientTierAlertedMax: null,
+          billingCycle: quote.cycle,
+          ...(quote.tier!.custom ? { customMonthlyDT: quote.monthly } : {}),
+        } : {}),
+        pendingBillingCycle: null,
         trialEndsAt: null,
         confirmedAt: new Date().toISOString(),
         // L'échéance de l'abonnement, dérivée de l'offre : les trois packs
@@ -11166,7 +11318,7 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
         // la main, par la route dédiée : une coupure automatique le jour où
         // un virement traîne coûterait un client, et l'app ne sait pas ce qui
         // a été encaissé.
-        subscriptionEndsAt: addMonthsISO(new Date(), 1),
+        subscriptionEndsAt: addMonthsISO(new Date(), quote.cycle === 'ANNUAL' ? 12 : 1),
         ...(price !== null ? { subscriptionPriceDT: price } : {}),
         ...(discount > 0 ? { referralDiscountUsedAt: new Date().toISOString() } : {}),
       });
@@ -11174,7 +11326,7 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
       // Le parrain gagne son mois maintenant, et pas avant : c'est le paiement
       // du filleul qui déclenche la récompense. Ne lève jamais — une
       // activation déjà décidée ne doit pas échouer sur un parrainage.
-      await settleReferralOnPayment(updated || company);
+      if (paid) await settleReferralOnPayment(updated || company);
 
       const users = await db.getAllUsers(company.id);
       const admin = users.find((u: any) => u.role === 'ADMIN');
@@ -11186,7 +11338,7 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
           <p>Bonjour ${escapeHtml(company.contactName || '')},</p>
           <p>Votre paiement a bien été reçu — votre abonnement <strong>${escapeHtml(planLabel(plan))}</strong> est maintenant actif.</p>
           ${discount > 0 && price !== null
-            ? `<p>La remise de parrainage de ${discount} % a bien été appliquée : <strong>${escapeHtml(formatDT(price))} / mois</strong>.</p>`
+            ? `<p>La remise de parrainage de ${discount} % a bien été appliquée : <strong>${escapeHtml(formatDT(price))}${cycleSuffix(quote.cycle)}</strong>.</p>`
             : ''}
           <p>Connectez-vous avec votre identifiant habituel : <strong>${escapeHtml(admin?.username || '')}</strong> sur
              <a href="https://taches-and-cash.com">taches-and-cash.com</a>.</p>

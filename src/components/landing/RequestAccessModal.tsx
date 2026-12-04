@@ -5,12 +5,15 @@ import { useAuth } from '../../context/AuthContext';
 import { SECTEURS, type Secteur } from '../../constants/secteurs';
 import {
   SELLABLE_PLANS, REFERRAL_DISCOUNT_PERCENT, planMeta, planPriceForSeats, formatDT,
+  clientTierFor, FREE_CLIENT_LIMIT,
 } from '../../constants/plans';
 
 interface RequestAccessModalProps {
   plan: string;
   /** Le nombre d'utilisateurs choisi sur la carte cliquée — la modale démarre dessus plutôt que de repartir de zéro. */
   initialSeats?: number;
+  /** Formule évolutive : la taille de portefeuille choisie sur le calculateur de la page Tarifs. */
+  initialClients?: number;
   onClose: () => void;
 }
 
@@ -38,7 +41,7 @@ const PLAN_CODES: Record<string, string> =
  *   inherently a conversation, not a form. POST /api/orders records it and
  *   notifies contact@taches-and-cash.com.
  */
-export const RequestAccessModal: React.FC<RequestAccessModalProps> = ({ plan, initialSeats, onClose }) => {
+export const RequestAccessModal: React.FC<RequestAccessModalProps> = ({ plan, initialSeats, initialClients, onClose }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -59,6 +62,13 @@ export const RequestAccessModal: React.FC<RequestAccessModalProps> = ({ plan, in
   const dynamicPlan = !!meta?.pricePerExtraUserDT;
   const baseSeats = meta?.baseSeats ?? 1;
   const [seats, setSeats] = useState<number>(() => Math.max(baseSeats, initialSeats || baseSeats));
+  // Formule évolutive : le prix suit les clients actifs, pas les comptes.
+  // Le nombre saisi ici est une estimation, gardée pour notre équipe — le
+  // compte démarre de toute façon sur la Découverte gratuite, et le palier
+  // réel se calcule plus tard sur les clients effectivement en base.
+  const tieredPlan = !!meta?.clientTiered;
+  const [expectedClients, setExpectedClients] = useState<number>(() => Math.max(1, initialClients || FREE_CLIENT_LIMIT));
+  const expectedTier = clientTierFor(expectedClients);
 
   const [companyName, setCompanyName] = useState('');
   const [contactName, setContactName] = useState('');
@@ -110,6 +120,7 @@ export const RequestAccessModal: React.FC<RequestAccessModalProps> = ({ plan, in
             // retombe alors sur son seatLimit fixe) — envoyé quand même, le
             // serveur décide, pas ce composant.
             seats,
+            ...(tieredPlan ? { expectedClients } : {}),
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -179,9 +190,42 @@ export const RequestAccessModal: React.FC<RequestAccessModalProps> = ({ plan, in
           <form onSubmit={handleSubmit} className="px-6 py-5 space-y-4 overflow-y-auto">
             {isSignup && (
               <p className="text-[12.5px] text-gray-500 bg-canvas rounded-lg px-3 py-2.5 leading-relaxed">
-                Accès complet et gratuit pendant votre période d'essai — aucune carte bancaire requise. Nous vous
-                appellerons pour choisir votre offre définitive.
+                {tieredPlan
+                  ? `Votre compte est actif immédiatement sur l'Offre Découverte, gratuite jusqu'à ${FREE_CLIENT_LIMIT} clients actifs — tous les modules, utilisateurs illimités, aucune carte bancaire. Au-delà, l'abonnement s'ajuste par paliers.`
+                  : "Accès complet et gratuit pendant votre période d'essai — aucune carte bancaire requise. Nous vous appellerons pour choisir votre offre définitive."}
               </p>
+            )}
+
+            {isSignup && tieredPlan && (
+              <div className="rounded-lg border border-gray-200 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <label className="text-[12.5px] font-semibold text-gray-700">Clients actifs (estimation)</label>
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setExpectedClients(n => Math.max(1, n - 1))}
+                      disabled={expectedClients <= 1}
+                      aria-label="Retirer un client"
+                      className="w-7 h-7 rounded-lg flex items-center justify-center text-[15px] font-bold bg-gray-100 text-navy disabled:opacity-30"
+                    >
+                      −
+                    </button>
+                    <span className="text-[14px] font-bold text-navy w-8 text-center">{expectedClients}</span>
+                    <button
+                      type="button"
+                      onClick={() => setExpectedClients(n => n + 1)}
+                      aria-label="Ajouter un client"
+                      className="w-7 h-7 rounded-lg flex items-center justify-center text-[15px] font-bold bg-gray-100 text-navy"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+                <p className="mt-1.5 text-[13px] text-navy font-semibold">
+                  {expectedTier.label} —{' '}
+                  {expectedTier.custom ? 'offre sur mesure' : expectedTier.free ? 'gratuit' : `${formatDT(expectedTier.monthlyDT ?? 0)} / mois`}
+                </p>
+              </div>
             )}
 
             {/* Le curseur d'utilisateurs et l'aperçu de prix ne concernent

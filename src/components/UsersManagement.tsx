@@ -9,7 +9,7 @@ import { PresenceBadge } from './PresenceBadge';
 import { Plus, Pencil, Trash2, Shield, X, Loader2, Info, ChevronDown, ChevronRight, Search } from 'lucide-react';
 import { ExportButton } from './ExportButton';
 import { ClientSearchInput } from './cash/ClientSearchInput';
-import { planMeta } from '../constants/plans';
+import { planMeta, planHasUnlimitedSeats } from '../constants/plans';
 
 const PERMISSIONS_GROUPED = [
   {
@@ -102,7 +102,10 @@ export const UsersManagement: React.FC = () => {
   // n'est qu'un repli d'affichage ; s'arrêter à lui masquerait « Nouvel
   // utilisateur »/« Exporter » pour une entreprise ayant réellement acheté
   // plusieurs sièges sur l'une de ces offres.
-  const singleSeatPlan = (user?.company?.seatLimit ?? planMeta(user?.company?.plan)?.seatLimit ?? Infinity) <= 1;
+  // La formule évolutive n'a aucun quota de comptes (`planHasUnlimitedSeats`) :
+  // son `seatLimit: 0` au catalogue n'est pas « zéro siège ».
+  const singleSeatPlan = !planHasUnlimitedSeats(user?.company?.plan)
+    && (user?.company?.seatLimit ?? planMeta(user?.company?.plan)?.seatLimit ?? Infinity) <= 1;
   const { presenceOf } = usePresence();
   const { t } = useLanguage();
   const [users, setUsers] = useState<User[]>([]);

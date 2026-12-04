@@ -10,7 +10,8 @@ import { LandingNav, type PublicView } from '../components/landing/LandingNav';
 import { ContactView } from '../components/landing/ContactView';
 import { FeaturesView } from '../components/landing/FeaturesView';
 import { SupportView } from '../components/landing/SupportView';
-import { SELLABLE_PLANS, planMeta, planPriceForSeats, planListPriceForSeats, formatDT, FREELANCER_UPGRADE_PRICE_DT, FREELANCER_CLIENT_LIMIT } from '../constants/plans';
+import { PricingView } from '../components/landing/PricingView';
+import { planMeta, DEFAULT_PLAN_ID } from '../constants/plans';
 
 const CONTACT_EMAIL = 'contact@taches-and-cash.com';
 /** Same number the support brief gave for the page's phone card; also what
@@ -18,101 +19,6 @@ const CONTACT_EMAIL = 'contact@taches-and-cash.com';
 const CONTACT_PHONE = '+216 46 229 339';
 const CONTACT_WHATSAPP_URL = `https://wa.me/${CONTACT_PHONE.replace(/[^\d]/g, '')}`;
 
-
-/**
- * Le plafond du curseur « utilisateurs » sur une carte — purement une limite
- * d'affichage, pas une limite commerciale : au-delà, la carte propose déjà
- * l'offre sur mesure en pied de section. `clampSeatsForPlan` côté serveur
- * borne bien plus haut (`MAX_DYNAMIC_SEATS`, garde-fou anti-abus).
- */
-const SEAT_STEPPER_MAX = 50;
-
-interface PricingPlan {
-  id: string;
-  name: string;
-  tagline: string;
-  isFree: boolean;
-  /** A un tarif par utilisateur supplémentaire — affiche le curseur. */
-  dynamic: boolean;
-  baseSeats: number;
-  seats: string;
-  portalSeats: string;
-  features: string[];
-  cta: string;
-  highlighted?: boolean;
-  tone: Tone;
-  /** Remise de lancement en %, si l'offre en porte une — voir plans.ts. */
-  launchDiscountPercent?: number;
-}
-
-/**
- * Trois traitements, pas deux, parce qu'il y a deux axes différents à dire :
- * `navy` met une offre **en avant** parmi ses pareilles (le pack le plus
- * populaire), `accent` dit qu'une offre **n'est pas de la même famille** —
- * l'offre Facturation ne se compare pas aux packs, qui sont le même produit
- * à trois tailles d'équipe. Quatre cartes identiques feraient lire « 30 DT »
- * comme le pack le moins cher.
- */
-type Tone = 'navy' | 'accent' | 'plain';
-
-const TONES: Record<Tone, {
-  card: string; title: string; muted: string; portal: string;
-  rule: string; bullet: string; feature: string; cta: string;
-}> = {
-  navy: {
-    card: 'bg-navy shadow-[0_30px_60px_-20px_rgba(13,27,42,0.4)]',
-    title: 'text-white', muted: 'text-white/55', portal: 'text-turquoise',
-    rule: 'bg-white/[0.12]', bullet: 'bg-turquoise text-navy', feature: 'text-white/85',
-    cta: 'bg-turquoise text-navy hover:bg-white',
-  },
-  // Le fond turquoise clair de la charte. Les encres sont assombries pour
-  // tenir sur lui : le gris `#8A93A0` des cartes blanches y tombe à 2,6:1.
-  accent: {
-    card: 'bg-[#E3F7F5] border border-[#7FD8CF]',
-    title: 'text-navy', muted: 'text-[#3D6560]', portal: 'text-[#00655E]',
-    rule: 'bg-[#B6E7E1]', bullet: 'bg-turquoise text-navy', feature: 'text-[#22453F]',
-    cta: 'bg-navy text-white hover:bg-navy-hover',
-  },
-  plain: {
-    card: 'bg-white border border-[#E6E9EE]',
-    title: 'text-navy', muted: 'text-[#8A93A0]', portal: 'text-[#00857C]',
-    rule: 'bg-[#EEF1F4]', bullet: 'bg-[#E3F7F5] text-[#00857C]', feature: 'text-[#3D4655]',
-    cta: 'bg-white text-navy border-[1.5px] border-[#E6E9EE] hover:border-navy',
-  },
-};
-
-/**
- * Les cartes de tarifs sont dérivées de [plans.ts](../constants/plans.ts), la
- * même liste que lit le serveur : un prix corrigé ici et pas là-bas produirait
- * une page publique qui annonce un montant et un e-mail de RIB qui en demande
- * un autre. Cette interface ne fait que mettre la liste en forme d'affichage —
- * le prix lui-même n'est **pas** figé ici : pour une offre dynamique (RH &
- * Paie, Facturation, Complet), il dépend du curseur « utilisateurs » de la
- * carte et se recalcule au rendu via `planPriceForSeats()`, la même fonction
- * que le serveur.
- */
-const PLANS: PricingPlan[] = SELLABLE_PLANS.map(p => ({
-  id: p.id,
-  name: p.label,
-  tagline: p.tagline,
-  // « 0 DT/mois » se lit comme un prix qu'on a oublié de saisir — le pack
-  // Freelancer n'a pas de période, il n'a pas de prix du tout.
-  isFree: p.priceDT === 0 && !p.pricePerExtraUserDT,
-  dynamic: !!p.pricePerExtraUserDT,
-  baseSeats: p.baseSeats ?? p.seatLimit,
-  seats: p.pricePerExtraUserDT
-    ? `à partir de ${p.baseSeats ?? p.seatLimit} utilisateur${(p.baseSeats ?? p.seatLimit) > 1 ? 's' : ''}`
-    : `${p.seatLimit} utilisateur${p.seatLimit > 1 ? 's' : ''}`,
-  // Une offre sans portail client ne porte pas la ligne du tout : « + 0
-  // comptes portail client » se lit comme une privation, alors que ce
-  // portail n'est simplement pas ce qu'elle vend.
-  portalSeats: p.portalSeatLimit > 0 ? `${p.portalSeatLimit} comptes portail client` : '',
-  features: p.features,
-  cta: 'Commencez gratuitement !',
-  highlighted: p.highlighted,
-  tone: p.highlighted ? 'navy' : p.standalone ? 'accent' : 'plain',
-  launchDiscountPercent: p.launchDiscountPercent,
-}));
 
 /**
  * Les quatre piliers de la page « À propos » — le contenu réel remis par
@@ -197,21 +103,9 @@ export const Landing: React.FC<LandingProps> = ({ onLogin }) => {
   const [pendingAnchor, setPendingAnchor] = useState<string | null>(null);
   const [modalPlan, setModalPlan] = useState<string | null>(null);
   const [showAppointmentModal, setShowAppointmentModal] = useState(false);
-  // Le nombre de sièges choisi sur la carte cliquée — porté jusqu'à la
-  // modale pour qu'elle démarre sur le même chiffre plutôt que de repartir
-  // de zéro.
-  const [modalSeats, setModalSeats] = useState<number>(1);
-  // Un curseur par carte, indépendant des autres : changer « RH & Paie » ne
-  // doit pas faire bouger le prix affiché sur « Complet ».
-  const [seatsByPlan, setSeatsByPlan] = useState<Record<string, number>>({});
-  const seatsFor = (p: PricingPlan) => Math.max(p.baseSeats, seatsByPlan[p.id] ?? p.baseSeats);
-  const bumpSeats = (p: PricingPlan, delta: number) => {
-    setSeatsByPlan(prev => {
-      const current = Math.max(p.baseSeats, prev[p.id] ?? p.baseSeats);
-      const next = Math.min(SEAT_STEPPER_MAX, Math.max(p.baseSeats, current + delta));
-      return { ...prev, [p.id]: next };
-    });
-  };
+  // La taille de portefeuille choisie sur le calculateur de la page Tarifs —
+  // portée jusqu'à la modale d'inscription, qui l'affiche et l'envoie.
+  const [modalClients, setModalClients] = useState<number | undefined>(undefined);
 
   useEffect(() => {
     if (view === 'home' && pendingAnchor) {
@@ -461,164 +355,10 @@ export const Landing: React.FC<LandingProps> = ({ onLogin }) => {
           openQuickStart={openSupportQuickStart}
         />
       ) : (
-        <>
-          {/* PRICING HERO */}
-          <section className="marketing-page-intro pt-[88px] px-6 sm:px-10 pb-10 bg-[linear-gradient(180deg,#FBFCFD_0%,#F2F4F7_100%)]">
-            <div className="max-w-[760px] mx-auto text-center">
-              <h1 className="mt-[22px] text-[34px] sm:text-[42px] font-extrabold text-navy tracking-[-0.02em] leading-[1.15]">
-                Un prix simple, qui grandit avec votre équipe
-              </h1>
-              <p className="mt-[18px] text-[16.5px] text-[#5B6472] leading-[1.6]">
-                Freelancer est gratuit pour un indépendant seul, jusqu'à {FREELANCER_CLIENT_LIMIT} clients, factures
-                illimitées. Complet ouvre tout le cabinet, à plusieurs comptes, et son prix s'ajuste instantanément au
-                nombre d'utilisateurs.
-              </p>
-            </div>
-          </section>
-
-          {/* PRICING CARDS — deux offres seulement (Freelancer, Complet) : RH
-              & Paie et Facturation ont été retirées du catalogue et fondues
-              dans Complet (voir plans.ts). Le grid n'a donc plus besoin de
-              respirer sur quatre colonnes — resserré et recentré, sinon deux
-              cartes perdues dans une rangée de 1240px de large lisent comme
-              un catalogue à moitié vide plutôt que comme un choix simple. */}
-          <section className="pt-6 px-6 sm:px-10 pb-[100px] bg-[#F2F4F7]">
-            <div className="max-w-[820px] mx-auto grid grid-cols-1 sm:grid-cols-2 gap-6 items-stretch">
-              {PLANS.map(plan => {
-                const tone = TONES[plan.tone];
-                const meta = planMeta(plan.id);
-                const seats = seatsFor(plan);
-                // Le prix affiché suit exactement `planPriceForSeats()` — la
-                // même fonction que le serveur utilise pour le mail de RIB et
-                // la confirmation de paiement, pour qu'un montant annoncé ici
-                // ne puisse jamais diverger de ce qui sera réellement demandé.
-                const priceDT = plan.isFree ? 0 : planPriceForSeats(meta, seats);
-                return (
-                <div
-                  key={plan.id}
-                  className={`pricing-card relative rounded-[20px] px-[30px] py-9 text-left flex flex-col ${tone.card}`}
-                >
-                  {plan.highlighted && (
-                    <span className="absolute -top-[13px] left-1/2 -translate-x-1/2 bg-turquoise text-navy text-[11px] font-extrabold px-[14px] py-[5px] rounded-full tracking-[0.03em] whitespace-nowrap">
-                      Le plus populaire
-                    </span>
-                  )}
-                  <h3 className={`text-[15px] font-bold ${tone.title}`}>{plan.name}</h3>
-                  <p className={`text-[13.5px] mt-1.5 ${tone.muted}`}>{plan.tagline}</p>
-
-                  {/* Remise de lancement : le tarif catalogue (25 DT/utilisateur/mois)
-                      barré à côté du tarif réellement facturé (15 DT), dérivé de
-                      `planListPriceForSeats()` — jamais un second prix saisi à la
-                      main qui pourrait diverger du montant que le mail de RIB et
-                      la confirmation de paiement annoncent réellement. */}
-                  {plan.launchDiscountPercent != null && (
-                    <span className={`inline-flex items-center gap-1 mt-3 px-2.5 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-[0.03em] ${tone.bullet}`}>
-                      Offre de lancement · −{plan.launchDiscountPercent}%
-                    </span>
-                  )}
-
-                  <div className="mt-6 flex items-baseline gap-1.5">
-                    {!plan.isFree && plan.launchDiscountPercent != null && (
-                      <span className={`text-[20px] font-semibold line-through ${tone.muted}`}>
-                        {formatDT(planListPriceForSeats(meta, seats) ?? 0)}
-                      </span>
-                    )}
-                    <span className={`text-[40px] font-extrabold ${tone.title}`}>{plan.isFree ? 'Gratuit' : formatDT(priceDT)}</span>
-                    {!plan.isFree && <span className={`text-[14px] ${tone.muted}`}>/mois</span>}
-                  </div>
-                  <p className={`text-[13px] mt-1 ${tone.muted}`}>{plan.seats}</p>
-                  {/* Les comptes du portail client se comptent dans un panier
-                      séparé des sièges de l'équipe — la carte le dit, faute de
-                      quoi « 5 utilisateurs + 50 portail » se lit comme 55. */}
-                  {plan.portalSeats && (
-                    <p className={`text-[13px] ${tone.portal}`}>+ {plan.portalSeats}</p>
-                  )}
-
-                  {/* Freelance seule porte un plafond de clients — le dire ici
-                      évite la surprise du refus au 11ᵉ client, et le lien mailto
-                      reprend l'adresse déjà utilisée partout ailleurs sur cette
-                      page plutôt qu'en inventer une. */}
-                  {plan.id === 'FREELANCER' && (
-                    <p className={`text-[12.5px] mt-3 leading-snug ${tone.muted}`}>
-                      Jusqu'à {FREELANCER_CLIENT_LIMIT} clients. Besoin de plus ?{' '}
-                      <a href={`mailto:${CONTACT_EMAIL}`} className="text-turquoise font-semibold hover:underline">
-                        {FREELANCER_UPGRADE_PRICE_DT} DT/mois pour illimité
-                      </a>
-                    </p>
-                  )}
-
-                  {/* Paiement annuel : 2 mois offerts — une note, pas un
-                      calculateur : aucun paiement en ligne n'existe dans cette
-                      application, le tarif annuel se négocie comme le reste de
-                      la facturation, hors app, une fois contacté. En vert à la
-                      demande explicite de l'utilisateur, sur les deux offres. */}
-                  <p className="text-[12px] mt-2 font-semibold text-emerald-600">
-                    2 mois offerts en paiement annuel
-                  </p>
-
-                  {/* Le calculateur : +10 DT par utilisateur au-delà du
-                      premier, recalculé instantanément — aucun aller-retour
-                      réseau, juste `planPriceForSeats()` rappelée à chaque
-                      clic. N'apparaît que sur une offre dynamique ; Freelancer
-                      n'a ni curseur ni second siège à afficher. */}
-                  {plan.dynamic && (
-                    <div className={`mt-4 flex items-center gap-3 rounded-xl px-3 py-2.5 ${tone.rule}`}>
-                      <div className="flex items-center gap-2.5">
-                        <button
-                          type="button"
-                          onClick={() => bumpSeats(plan, -1)}
-                          disabled={seats <= plan.baseSeats}
-                          aria-label="Retirer un utilisateur"
-                          className={`w-7 h-7 rounded-lg flex items-center justify-center text-[15px] font-bold transition-colors disabled:opacity-30 ${tone.bullet}`}
-                        >
-                          −
-                        </button>
-                        <span className={`text-[14px] font-bold w-6 text-center ${tone.title}`}>{seats}</span>
-                        <button
-                          type="button"
-                          onClick={() => bumpSeats(plan, 1)}
-                          disabled={seats >= SEAT_STEPPER_MAX}
-                          aria-label="Ajouter un utilisateur"
-                          className={`w-7 h-7 rounded-lg flex items-center justify-center text-[15px] font-bold transition-colors disabled:opacity-30 ${tone.bullet}`}
-                        >
-                          +
-                        </button>
-                      </div>
-                      <span className={`text-[12.5px] font-semibold ${tone.title}`}>Utilisateurs</span>
-                    </div>
-                  )}
-
-                  <div className={`h-px my-6 ${tone.rule}`} />
-
-                  <div className="flex flex-col gap-3 flex-1">
-                    {plan.features.map(f => (
-                      <div key={f} className="flex items-start gap-2.5">
-                        <span className={`w-4 h-4 mt-0.5 rounded-full flex items-center justify-center text-[9px] font-extrabold shrink-0 ${tone.bullet}`}>✓</span>
-                        <span className={`text-[13.5px] leading-snug ${tone.feature}`}>{f}</span>
-                      </div>
-                    ))}
-                  </div>
-
-                  <button
-                    onClick={() => { setModalPlan(plan.name); setModalSeats(seats); }}
-                    className={`mt-7 w-full py-[14px] px-6 rounded-xl text-[14.5px] font-bold transition-colors ${tone.cta}`}
-                  >
-                    {plan.cta}
-                  </button>
-                </div>
-                );
-              })}
-            </div>
-
-            <p className="mt-9 text-center text-[13.5px] text-[#8A93A0]">
-              Besoin de plus de {SEAT_STEPPER_MAX} utilisateurs ?{' '}
-              <button onClick={() => { setModalPlan('Sur mesure'); setModalSeats(1); }} className="text-turquoise font-semibold hover:underline">
-                Contactez-nous
-              </button>{' '}
-              pour une offre sur mesure.
-            </p>
-          </section>
-        </>
+        <PricingView
+          onSignup={clients => { setModalPlan(planMeta(DEFAULT_PLAN_ID)?.label || 'Formule évolutive'); setModalClients(clients); }}
+          onCustom={() => { setModalPlan('Sur mesure'); setModalClients(undefined); }}
+        />
       )}
 
       {/* Other public pages share this CTA; HomeView has its own. */}
@@ -639,7 +379,7 @@ export const Landing: React.FC<LandingProps> = ({ onLogin }) => {
             </h2>
             <p className="mt-4 text-[15.5px] text-white/65 max-w-[480px] mx-auto">
               {view === 'tarifs'
-                ? "Choisissez votre offre ci-dessus pour créer votre compte — l'essai est gratuit, aucune carte bancaire requise."
+                ? "Créez votre compte en un instant — gratuit jusqu'à 5 clients actifs, sans limite de durée ni carte bancaire."
                 : view === 'apropos'
                   ? "Rejoignez les équipes qui maîtrisent leur temps et développent leur chiffre d'affaires avec Tâches & Cash."
                   : view === 'support'
@@ -708,7 +448,7 @@ export const Landing: React.FC<LandingProps> = ({ onLogin }) => {
         </div>
       </footer>
 
-      {modalPlan && <RequestAccessModal plan={modalPlan} initialSeats={modalSeats} onClose={() => setModalPlan(null)} />}
+      {modalPlan && <RequestAccessModal plan={modalPlan} initialClients={modalClients} onClose={() => setModalPlan(null)} />}
       {showAppointmentModal && <AppointmentModal onClose={() => setShowAppointmentModal(false)} />}
     </div>
   );
