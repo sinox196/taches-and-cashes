@@ -126,7 +126,7 @@ export interface PlanMeta {
  */
 export type PlanModule =
   | 'Dashboard' | 'Users' | 'Missions' | 'Clients' | 'Time Tracking'
-  | 'Ressources' | 'Messages' | 'Cash' | 'HR' | 'Parrainage' | 'Payroll' | 'Support';
+  | 'Ressources' | 'Messages' | 'Cash' | 'HR' | 'Parrainage' | 'Payroll' | 'Support' | 'Ecrans';
 
 /** Le plafond du fichier clients de Freelancer — lu par la fiche, la carte de tarifs et le serveur. */
 export const FREELANCER_CLIENT_LIMIT = 10;

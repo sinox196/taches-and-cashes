@@ -15,7 +15,8 @@ import {
   FileCheck2,
   Building2,
   Gift,
-  HelpCircle
+  HelpCircle,
+  Monitor
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { planAllowsModule, planModules, type PlanModule } from '../constants/plans';
@@ -125,6 +126,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         // donc l'un ou l'autre droit suffit à ouvrir ce lien (voir App.tsx et
         // HRManagement.tsx's canViewHr/canViewPayroll).
         ...((hasPermission('VIEW_HR') || hasPermission('VIEW_PAYROLL')) ? [{ id: 'HR', label: t('nav.hr'), icon: UserCheck, hasChevron: true }] : []),
+        // Écrans (MeshCentral) : le **rôle** ADMIN, pas une permission —
+        // voir l'écran d'un collaborateur ne se délègue pas. Le serveur
+        // revérifie le rôle en base (`requireScreensAdmin`).
+        ...(user?.role === 'ADMIN' ? [{ id: 'Ecrans', label: 'Écrans', icon: Monitor, hasChevron: false }] : []),
       ],
     },
     {

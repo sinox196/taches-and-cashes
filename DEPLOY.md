@@ -42,6 +42,55 @@ on your plan and keep your own dumps as well (below).
 wires `DATABASE_URL` between them. Note that Render's **free** PostgreSQL plan is
 deleted after 30 days — fine for testing, not for real data.
 
+## Écrans de l'équipe (MeshCentral) — optional
+
+The admin-only **Écrans** page shows a collaborator's screen, view-only. The
+screen itself is carried by **MeshCentral**, a separate server deployed as a
+second Railway service from [meshcentral/](meshcentral/). Without it the page
+simply says the feature isn't configured; nothing else depends on it.
+
+1. **Generate the shared key once:** `openssl rand -hex 80` (160 hex chars).
+   The app uses it to mint MeshCentral login tokens, so both services carry the
+   same value. Never rotate it casually: it changes nothing stored, but every
+   token in flight stops working until both sides are updated.
+2. **+ New → GitHub repo** (same repo) → service settings:
+   - *Root Directory*: `meshcentral`
+   - *Config-as-code path*: `/meshcentral/railway.json` (otherwise the root
+     `railway.json` — the app's Nixpacks build — is applied instead)
+   - **Volume** mounted at `/opt/meshcentral/meshcentral-data` (accounts,
+     device groups, server certificates, agent binaries). Losing it means
+     every agent has to be reinstalled.
+   - *Networking → Generate Domain* (or a custom domain, see below).
+3. Variables on the **MeshCentral** service:
+
+| Variable | Required | Notes |
+|---|---|---|
+| `MC_HOSTNAME` | yes | The public hostname of this service, no scheme (`ecrans.example.com`). Must contain a dot. |
+| `MC_LOGIN_KEY` | yes | The 160-hex key from step 1. |
+| `MC_APP_ORIGIN` | yes | The app's origin(s), comma-separated (`https://app.example.com`) — the only pages allowed to frame MeshCentral. |
+| `MC_ADMIN_USER` | no | MeshCentral admin account the app drives. Default `tcadmin`. Created on the first boot only. |
+| `MC_ADMIN_PASS` | no | Only to log into the MeshCentral console yourself. Unset, a random password is used and never shown — the app authenticates by token. |
+
+4. Variables on the **app** service: `MESHCENTRAL_URL=https://<MC_HOSTNAME>`,
+   `MESHCENTRAL_LOGIN_KEY=<same key>`, and `MESHCENTRAL_ADMIN_USER` if you
+   changed `MC_ADMIN_USER`.
+5. In the app, **Écrans → Générer le lien**: each collaborator opens the link
+   on their own computer and installs the agent; the admin then attaches the
+   device to the person in the table.
+
+The first boot downloads MeshCentral's agent binaries (~106 MiB) from GitHub
+into the volume, so it takes a minute longer than later ones.
+
+**Use a sub-domain of the app's own domain** (app on `app.example.com`, MeshCentral
+on `ecrans.example.com`). The viewer is an iframe; on two `*.up.railway.app`
+hosts it is cross-site, and Safari or any browser blocking third-party cookies
+then refuses the MeshCentral session inside it ("Unable to perform
+authentication"). The "Nouvel onglet" button always works regardless.
+
+**Legal:** the collaborator is notified and sees a bar for the whole session —
+that is enforced in MeshCentral's config, not by the app. Inform staff in
+writing before using it (information duty, INPDP / Code du travail).
+
 ## Moving existing data in
 
 The old `local.db.json` (or any `npm run db:backup` output) loads into an empty
