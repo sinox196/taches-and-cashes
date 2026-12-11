@@ -18,7 +18,6 @@ import {
   clientTierFor, isActiveClient, planHasUnlimitedSeats, planMonthlyPriceDT, isBillingCycle, periodPriceDT,
   FREE_CLIENT_LIMIT, type BillingCycle,
 } from './src/constants/plans.js';
-import { meshEnabled, meshOrigin, ensureTenant, listDevices, inviteLink, desktopUrl } from './src/server/meshcentral.js';
 import { ROLES, STAFF_ROLES, DASHBOARD_ROLES, HR_APPROVER_ROLES, CLIENT_ROLE } from './src/constants/roles.js';
 import { SECTEURS, RESOURCES_PERMISSIONS, companyHasResourcesModule, type Secteur } from './src/constants/secteurs.js';
 import { missionsForSecteur, catalogueVersion } from './src/constants/sectorMissions.js';
@@ -10584,116 +10583,6 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
       });
     } catch (error) {
       res.status(500).json({ error: 'Internal server error' });
-    }
-  });
-
-  // ———————————————————————— Écrans (MeshCentral) ————————————————————————
-  // Réservé au rôle ADMIN, relu en base à chaque requête comme
-  // `requirePermission` — pas une permission délégable : voir l'écran d'un
-  // collaborateur n'est pas un droit qu'on accorde à un superviseur. Tout est
-  // cloisonné au cabinet de l'administrateur (groupe et compte MeshCentral
-  // propres, voir src/server/meshcentral.ts). Le collaborateur est averti par
-  // MeshCentral lui-même pendant toute la consultation (`userConsentFlags`).
-  const requireScreensAdmin = async (req: any, res: any, next: any) => {
-    try {
-      const me = await db.getUserById(req.user.companyId, req.user.id);
-      if (!me || me.role !== 'ADMIN') return res.status(403).json({ error: 'Réservé aux administrateurs' });
-      if (!meshEnabled()) return res.status(503).json({ error: 'MeshCentral n’est pas configuré sur ce serveur', notConfigured: true });
-      const company = await db.getCompanyById(req.user.companyId);
-      if (!company) return res.status(404).json({ error: 'Entreprise introuvable' });
-      req.screensAdmin = me;
-      req.screensCompany = company;
-      next();
-    } catch (error) {
-      res.status(500).json({ error: 'Internal server error' });
-    }
-  };
-
-  /** Le groupe et le compte MeshCentral du cabinet, créés au premier appel puis lus sur la fiche. */
-  const screensTenant = async (company: any) => {
-    const tenant = await ensureTenant(company);
-    if (company.meshGroupId !== tenant.meshGroupId || company.meshUser !== tenant.meshUser) {
-      await db.updateCompany(company.id, tenant);
-    }
-    return tenant;
-  };
-
-  const meshError = (res: any, e: any) => {
-    console.error('[meshcentral]', e?.message || e);
-    res.status(502).json({ error: `MeshCentral : ${String(e?.message || e)}` });
-  };
-
-  // GET /api/screens — l'équipe (hors portail client et hors soi-même) et les postes du cabinet.
-  app.get('/api/screens', authenticate, requireScreensAdmin, async (req: any, res: any) => {
-    try {
-      const company = req.screensCompany;
-      const users = (await db.getAllUsers(company.id))
-        .filter((u: any) => u.role !== CLIENT_ROLE && String(u.id) !== String(req.screensAdmin.id))
-        .map((u: any) => ({ id: u.id, username: u.username, fullName: u.fullName || '', role: u.role, meshNodeId: u.meshNodeId || null }));
-      let devices: any[] = [];
-      let meshErrorMessage: string | null = null;
-      try {
-        const tenant = await screensTenant(company);
-        devices = await listDevices(tenant.meshGroupId);
-      } catch (e: any) {
-        // La liste de l'équipe reste utile même si MeshCentral ne répond pas :
-        // on la renvoie avec l'erreur, plutôt qu'une page vide.
-        meshErrorMessage = String(e?.message || e);
-        console.error('[meshcentral]', meshErrorMessage);
-      }
-      res.json({ meshUrl: meshOrigin(), users, devices, meshError: meshErrorMessage });
-    } catch (error) {
-      res.status(500).json({ error: 'Internal server error' });
-    }
-  });
-
-  // PUT /api/screens/users/:id — rattacher (ou détacher, `null`) un poste à un collaborateur.
-  app.put('/api/screens/users/:id', authenticate, requireScreensAdmin, async (req: any, res: any) => {
-    try {
-      const company = req.screensCompany;
-      const target = await db.getUserById(company.id, Number(req.params.id));
-      if (!target || target.role === CLIENT_ROLE) return res.status(404).json({ error: 'Collaborateur introuvable' });
-      const nodeId = req.body?.meshNodeId ? String(req.body.meshNodeId) : null;
-      if (nodeId) {
-        // Seulement un poste du groupe de ce cabinet — un identifiant venu
-        // d'ailleurs n'est jamais accepté tel quel.
-        const tenant = await screensTenant(company);
-        const devices = await listDevices(tenant.meshGroupId);
-        if (!devices.some((d) => d.id === nodeId)) return res.status(400).json({ error: 'Ce poste n’appartient pas à votre cabinet' });
-      }
-      await db.updateUser(company.id, target.id, { meshNodeId: nodeId });
-      res.json({ id: target.id, meshNodeId: nodeId });
-    } catch (e: any) {
-      meshError(res, e);
-    }
-  });
-
-  // POST /api/screens/invite — lien d'installation de l'agent, à envoyer aux collaborateurs.
-  app.post('/api/screens/invite', authenticate, requireScreensAdmin, async (req: any, res: any) => {
-    try {
-      const tenant = await screensTenant(req.screensCompany);
-      res.json({ url: await inviteLink(tenant.meshGroupId), expiresInDays: 7 });
-    } catch (e: any) {
-      meshError(res, e);
-    }
-  });
-
-  // POST /api/screens/view/:userId — lien de consultation du poste rattaché à ce collaborateur.
-  app.post('/api/screens/view/:userId', authenticate, requireScreensAdmin, async (req: any, res: any) => {
-    try {
-      const company = req.screensCompany;
-      const target = await db.getUserById(company.id, Number(req.params.userId));
-      if (!target || target.role === CLIENT_ROLE) return res.status(404).json({ error: 'Collaborateur introuvable' });
-      if (!target.meshNodeId) return res.status(400).json({ error: 'Aucun poste rattaché à ce collaborateur' });
-      const tenant = await screensTenant(company);
-      // Revérifié à chaque ouverture : un poste retiré du groupe entre-temps
-      // ne doit plus s'ouvrir sur la foi d'un rattachement ancien.
-      const device = (await listDevices(tenant.meshGroupId)).find((d) => d.id === target.meshNodeId);
-      if (!device) return res.status(400).json({ error: 'Le poste rattaché n’est plus dans votre groupe MeshCentral' });
-      console.log(`[screens] ${req.screensAdmin.username} (company ${company.id}) consulte l'écran de ${target.username} (${device.name})`);
-      res.json({ url: desktopUrl(tenant.meshUser, device.id), device });
-    } catch (e: any) {
-      meshError(res, e);
     }
   });
 
