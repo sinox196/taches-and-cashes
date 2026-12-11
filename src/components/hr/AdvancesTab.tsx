@@ -5,6 +5,7 @@ import { Plus, X, Check, Wallet, CheckCircle2, Ban, Clock, AlertCircle } from 'l
 import { ExportButton } from '../ExportButton';
 import { csvNumber } from '../../utils/exportCsv';
 import { usePeriodPage, PeriodFilter, PaginationBar } from '../PeriodPager';
+import { BrouillardChoice, brouillardLabel, type Brouillard } from './BrouillardChoice';
 
 interface Advance {
   id: number;
@@ -17,6 +18,8 @@ interface Advance {
   dateGranted: string;
   status: 'PENDING' | 'ACTIVE' | 'REPAID' | 'REJECTED' | 'CANCELLED';
   approverComment?: string;
+  /** Où l'argent a été versé à l'approbation — posé par le serveur. */
+  disbursedVia?: Brouillard | null;
 }
 
 const money = (v: number) => `${(v || 0).toLocaleString('fr-FR', { minimumFractionDigits: 3, maximumFractionDigits: 3 })} DT`;
@@ -46,6 +49,8 @@ export const AdvancesTab: React.FC = () => {
 
   const [approvalModalId, setApprovalModalId] = useState<number | null>(null);
   const [approvalComment, setApprovalComment] = useState('');
+  // Approuver verse l'argent : le serveur crée la sortie dans ce brouillard.
+  const [approvalBrouillard, setApprovalBrouillard] = useState<Brouillard | null>(null);
   const [rejectionModalId, setRejectionModalId] = useState<number | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
   // Une avance n'a pas de remboursement partiel — elle est soldée en une
@@ -56,7 +61,7 @@ export const AdvancesTab: React.FC = () => {
   const [repayBrouillard, setRepayBrouillard] = useState<'caisse' | 'banque'>('caisse');
 
   useEscapeToClose(() => setIsCreating(false), isCreating);
-  useEscapeToClose(() => { setApprovalModalId(null); setApprovalComment(''); }, !!approvalModalId);
+  useEscapeToClose(() => { setApprovalModalId(null); setApprovalComment(''); setApprovalBrouillard(null); }, !!approvalModalId);
   useEscapeToClose(() => { setRejectionModalId(null); setRejectionReason(''); }, !!rejectionModalId);
   useEscapeToClose(() => { setRepayModalId(null); setRepayBrouillard('caisse'); }, !!repayModalId);
 
@@ -108,9 +113,9 @@ export const AdvancesTab: React.FC = () => {
       const res = await fetch(`/api/hr/advances/${id}/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ comment: approvalComment }),
+        body: JSON.stringify({ comment: approvalComment, brouillard: approvalBrouillard }),
       });
-      if (res.ok) { setApprovalModalId(null); setApprovalComment(''); fetchAdvances(); }
+      if (res.ok) { setApprovalModalId(null); setApprovalComment(''); setApprovalBrouillard(null); fetchAdvances(); }
       else { const err = await res.json(); alert(err.error || "Échec de l'approbation"); }
     } catch { /* ignore */ }
   };
@@ -127,8 +132,11 @@ export const AdvancesTab: React.FC = () => {
     } catch { /* ignore */ }
   };
 
-  const handleCancel = async (id: number) => {
-    if (!confirm('Voulez-vous vraiment annuler cette demande ?')) return;
+  const handleCancel = async (id: number, status?: string) => {
+    const msg = status === 'ACTIVE'
+      ? "Annuler cette avance déjà versée ? La ligne « Avance sur salaire » sera retirée du brouillard."
+      : 'Voulez-vous vraiment annuler cette demande ?';
+    if (!confirm(msg)) return;
     try {
       const res = await fetch(`/api/hr/advances/${id}/cancel`, {
         method: 'POST',
@@ -211,6 +219,9 @@ export const AdvancesTab: React.FC = () => {
                   <td className="px-6 py-4 text-sm text-gray-700 max-w-xs truncate" title={adv.reason}>{adv.reason || '—'}</td>
                   <td className="px-6 py-4 whitespace-nowrap">
                     {badge(adv.status)}
+                    {(adv.status === 'ACTIVE' || adv.status === 'REPAID') && adv.disbursedVia && (
+                      <p className="text-[10px] text-gray-500 mt-1">{brouillardLabel(adv.disbursedVia)}</p>
+                    )}
                     {(adv.status === 'REJECTED' || adv.status === 'ACTIVE' || adv.status === 'REPAID') && adv.approverComment && (
                       <p className="text-[10px] text-gray-500 mt-1 max-w-[150px] truncate" title={adv.approverComment}>
                         Commentaire: {adv.approverComment}
@@ -245,9 +256,9 @@ export const AdvancesTab: React.FC = () => {
                           Marquer remboursée
                         </button>
                       )}
-                      {(adv.status === 'PENDING' || adv.status === 'ACTIVE') && (
+                      {(adv.status === 'PENDING' || (adv.status === 'ACTIVE' && canManage)) && (
                         <button
-                          onClick={() => handleCancel(adv.id)}
+                          onClick={() => handleCancel(adv.id, adv.status)}
                           className="text-gray-500 hover:text-gray-700 bg-gray-50 hover:bg-gray-100 p-1.5 rounded-md transition-colors"
                           title="Annuler"
                         >
@@ -271,6 +282,10 @@ export const AdvancesTab: React.FC = () => {
           <div className="bg-white rounded-xl shadow-xl w-full max-w-md overflow-hidden">
             <div className="p-4 sm:p-6">
               <h3 className="text-lg font-bold text-gray-900 mb-4">Approuver la demande d'avance</h3>
+              <BrouillardChoice label="Paiement" value={approvalBrouillard} onChange={setApprovalBrouillard} />
+              <p className="text-xs text-gray-500 mt-2 mb-4">
+                Le montant sera retiré automatiquement du brouillard choisi : une ligne « Avance sur salaire » au nom du collaborateur, en montant décaissé.
+              </p>
               <textarea
                 value={approvalComment}
                 onChange={(e) => setApprovalComment(e.target.value)}
@@ -280,7 +295,7 @@ export const AdvancesTab: React.FC = () => {
               <div className="mt-6 flex justify-end gap-3">
                 <button
                   type="button"
-                  onClick={() => { setApprovalModalId(null); setApprovalComment(''); }}
+                  onClick={() => { setApprovalModalId(null); setApprovalComment(''); setApprovalBrouillard(null); }}
                   className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-200 rounded-lg hover:bg-gray-50"
                 >
                   Annuler
@@ -288,7 +303,8 @@ export const AdvancesTab: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleApprove(approvalModalId)}
-                  className="px-4 py-2 text-sm font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700"
+                  disabled={!approvalBrouillard}
+                  className="px-4 py-2 text-sm font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-50"
                 >
                   Confirmer l'approbation
                 </button>

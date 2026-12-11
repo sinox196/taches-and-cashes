@@ -5513,16 +5513,20 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
    * normalizeJournalEntry/validateJournalEntry sont uniques pour toute la
    * caisse : deux copies finiraient par ne plus construire la même ligne.
    */
+  // `direction` : un remboursement entre dans la caisse (entrée, le défaut) ;
+  // le versement d'un prêt/avance au moment où il est approuvé en sort
+  // (sortie) — même ligne, même brouillard, sens inverse.
   const createRepaymentJournalEntry = async (
     companyId: string,
-    opts: { collaborateur: string; amount: number; brouillard: 'caisse' | 'banque'; category: string; createdBy: number },
+    opts: { collaborateur: string; amount: number; brouillard: 'caisse' | 'banque'; category: string; createdBy: number; direction?: 'entree' | 'sortie' },
   ) => {
+    const out = opts.direction === 'sortie';
     const row = normalizeJournalEntry({
       date: formatDateISO(new Date()),
       label: opts.collaborateur,
       category: opts.category,
-      entree: opts.amount,
-      sortie: 0,
+      entree: out ? 0 : opts.amount,
+      sortie: out ? opts.amount : 0,
       paymentMethod: opts.brouillard === 'banque' ? 'VIREMENT' : '',
     });
     if (validateJournalEntry(row)) return null;
@@ -6971,6 +6975,39 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
   // approver (or an ADMIN) approves or rejects it via MANAGE_LOANS_ADVANCES,
   // and both sides get notified — the request and the decision are two
   // separate notifications, exactly like LEAVE_REQUEST/LEAVE_DECISION.
+  //
+  // Approving pays the money out: the responsable picks brouillard de caisse
+  // or bancaire in the same dialog, and a sortie for the full amount is
+  // written to that journal there and then (`disburseToJournal`), so the
+  // balance drops without anyone re-typing it in Cash. The row's id is kept
+  // on the loan/advance (`disbursementEntryId`) so cancelling an approved one
+  // takes its sortie back out instead of leaving the till short for money
+  // that never left. Repayments stay separate entrées (/repay).
+  const parseBrouillard = (v: unknown): 'caisse' | 'banque' | null =>
+    v === 'caisse' || v === 'banque' ? v : null;
+
+  const disburseToJournal = async (
+    companyId: string,
+    request: { userId: number; amount: number },
+    brouillard: 'caisse' | 'banque',
+    category: string,
+    createdBy: number,
+  ) => {
+    const employee = await db.getUserById(companyId, request.userId);
+    return createRepaymentJournalEntry(companyId, {
+      collaborateur: employee?.fullName || employee?.username || 'Collaborateur',
+      amount: round3(Number(request.amount) || 0),
+      brouillard,
+      category,
+      createdBy,
+      direction: 'sortie',
+    });
+  };
+
+  const undoDisbursement = async (companyId: string, request: { status: string; disbursementEntryId?: string | null }) => {
+    if (request.status !== 'ACTIVE' || !request.disbursementEntryId) return;
+    try { await db.deleteCashJournalEntry(companyId, String(request.disbursementEntryId)); } catch { /* déjà supprimée à la main */ }
+  };
 
   app.get('/api/hr/loans', authenticate, requirePermission('VIEW_HR'), async (req: any, res: any) => {
     try {
@@ -7029,12 +7066,17 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
         return res.status(403).json({ error: 'You are not authorized to approve this request.' });
       }
       if (loan.status !== 'PENDING') return res.status(400).json({ error: 'Request is not pending' });
+      const brouillard = parseBrouillard(req.body.brouillard);
+      if (!brouillard) return res.status(400).json({ error: 'Choisissez le mode de paiement : brouillard de caisse ou bancaire.' });
 
+      const disbursement = await disburseToJournal(req.user.companyId, loan, brouillard, 'Prêt accordé', req.user.id);
       const updated = await db.updateLoan(req.user.companyId, id, {
         status: 'ACTIVE',
         approvedBy: req.user.id,
         approvedAt: new Date().toISOString(),
         approverComment: req.body.comment || '',
+        disbursedVia: brouillard,
+        disbursementEntryId: disbursement?.id || null,
         updatedAt: new Date().toISOString(),
       });
       await notify(
@@ -7092,8 +7134,15 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
         return res.status(400).json({ error: 'Request cannot be cancelled' });
       }
 
+      // Once approved the money has been paid out: only a responsable may
+      // undo that (and with it the journal sortie), not the requester.
+      if (loan.status === 'ACTIVE' && !perms.includes('MANAGE_LOANS_ADVANCES') && req.user.role !== 'ADMIN') {
+        return res.status(403).json({ error: 'Déjà versé : seul un responsable peut annuler.' });
+      }
+      await undoDisbursement(req.user.companyId, loan);
       const updated = await db.updateLoan(req.user.companyId, id, {
         status: 'CANCELLED',
+        disbursementEntryId: null,
         updatedAt: new Date().toISOString(),
       });
       res.json(updated);
@@ -7227,12 +7276,17 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
         return res.status(403).json({ error: 'You are not authorized to approve this request.' });
       }
       if (advance.status !== 'PENDING') return res.status(400).json({ error: 'Request is not pending' });
+      const brouillard = parseBrouillard(req.body.brouillard);
+      if (!brouillard) return res.status(400).json({ error: 'Choisissez le mode de paiement : brouillard de caisse ou bancaire.' });
 
+      const disbursement = await disburseToJournal(req.user.companyId, advance, brouillard, 'Avance sur salaire', req.user.id);
       const updated = await db.updateAdvance(req.user.companyId, id, {
         status: 'ACTIVE',
         approvedBy: req.user.id,
         approvedAt: new Date().toISOString(),
         approverComment: req.body.comment || '',
+        disbursedVia: brouillard,
+        disbursementEntryId: disbursement?.id || null,
         updatedAt: new Date().toISOString(),
       });
       await notify(
@@ -7290,8 +7344,15 @@ app.post('/api/dashboard/ai-summary', authenticate, async (req: any, res: any) =
         return res.status(400).json({ error: 'Request cannot be cancelled' });
       }
 
+      // Once approved the money has been paid out: only a responsable may
+      // undo that (and with it the journal sortie), not the requester.
+      if (advance.status === 'ACTIVE' && !perms.includes('MANAGE_LOANS_ADVANCES') && req.user.role !== 'ADMIN') {
+        return res.status(403).json({ error: 'Déjà versé : seul un responsable peut annuler.' });
+      }
+      await undoDisbursement(req.user.companyId, advance);
       const updated = await db.updateAdvance(req.user.companyId, id, {
         status: 'CANCELLED',
+        disbursementEntryId: null,
         updatedAt: new Date().toISOString(),
       });
       res.json(updated);
